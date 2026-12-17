@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Kat planından 3D ev turu</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;min-height:100%;background:#f4f2ee;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1d2430}
+  button{font:inherit;font-size:13px;font-weight:600;border:0;border-radius:10px;padding:9px 13px;background:#fff;color:#1d2430;box-shadow:0 1px 4px rgba(0,0,0,.14);cursor:pointer}
+  button:hover{background:#f7f7f7}
+  button.on,button.primary{background:#1f6feb;color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  .screen{display:none}
+  .screen.active{display:block}
+
+  /* yükleme */
+  #s-upload{max-width:760px;margin:0 auto;padding:48px 20px}
+  h1{font-size:26px;margin:0 0 6px}
+  .lead{color:#4b5666;margin:0 0 26px;line-height:1.5}
+  #drop{border:2px dashed #b9c2cf;border-radius:18px;background:#fff;padding:44px 20px;text-align:center;cursor:pointer;transition:.15s}
+  #drop.over{border-color:#1f6feb;background:#f0f6ff}
+  #drop b{display:block;font-size:17px;margin-bottom:6px}
+  #drop span{color:#5b6676;font-size:13px}
+  .notes{margin-top:18px;display:grid;gap:8px;font-size:13px;color:#4b5666}
+  .notes div{background:#fff;border-radius:12px;padding:10px 14px}
+  #status{margin-top:18px;font-size:14px}
+  .err{color:#b42318;background:#fff1f0;border-radius:12px;padding:10px 14px;margin-top:10px;font-size:13px}
+
+  /* kontrol */
+  #s-review{padding:20px;max-width:1280px;margin:0 auto}
+  .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+  .bar h2{margin:0;font-size:20px;flex:1 1 auto}
+  .settings{display:flex;gap:14px;align-items:center;font-size:13px;background:#fff;border-radius:12px;padding:8px 14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+  .settings input{width:64px;font:inherit;padding:4px 6px;border:1px solid #ccd3dd;border-radius:6px}
+  .card{background:#fff;border-radius:16px;box-shadow:0 1px 6px rgba(0,0,0,.08);padding:14px;margin-bottom:18px}
+  .card-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+  .card-head b{font-size:16px}
+  .card-head select{font:inherit;padding:5px 8px;border-radius:8px;border:1px solid #ccd3dd}
+  .card-head .meta{color:#5b6676;font-size:12px;flex:1 1 auto}
+  .card-body{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px}
+  .canvas-wrap{overflow:auto;border-radius:10px;border:1px solid #eceae5}
+  .canvas-wrap canvas{display:block;max-width:100%;height:auto}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  td{padding:5px 6px;border-bottom:1px solid #f0eeea;vertical-align:top}
+  td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .chip{display:inline-block;padding:2px 7px;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap}
+  .chip.ok{background:#e3f5ea;color:#1a7f45}.chip.warn{background:#fff2dd;color:#a35a00}.chip.bad{background:#fde4e2;color:#b42318}.chip.info{background:#e8edfb;color:#3550a6}
+  .legend{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:#4b5666;margin-top:8px}
+  .legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-2px;margin-right:4px}
+  .summary{font-size:13px;margin:0 0 10px;color:#4b5666}
+  @media (max-width:900px){.card-body{grid-template-columns:1fr}}
+
+  /* 3D */
+  #s-view{position:fixed;inset:0;overflow:hidden;background:#cfe3f4}
+  #s-view canvas{display:block;touch-action:none}
+  .hud{position:fixed;left:0;right:0;pointer-events:none;z-index:2}
+  .hud *{pointer-events:auto}
+  #v-top{top:0;padding:10px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  #v-levels{display:inline-flex;gap:6px}
+  .title{font-weight:700;font-size:15px;background:rgba(255,255,255,.88);padding:8px 12px;border-radius:12px;backdrop-filter:blur(6px);box-shadow:0 2px 10px rgba(0,0,0,.12)}
+  .title small{display:block;font-weight:500;font-size:11px;color:#5b6676}
+  #s-view button{background:rgba(255,255,255,.92)}
+  #s-view button.on{background:#1f6feb;color:#fff}
+  #v-rooms{top:62px;padding:0 12px;display:none;gap:6px;overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+  #v-rooms::-webkit-scrollbar{display:none}
+  #v-rooms .sep{align-self:center;font-size:11px;font-weight:700;color:#fff;background:rgba(30,40,55,.6);padding:5px 8px;border-radius:8px}
+  #v-bottom{bottom:0;padding:12px;display:flex;gap:10px;align-items:flex-end;justify-content:space-between}
+  .panel{background:rgba(255,255,255,.9);padding:8px 12px;border-radius:12px;backdrop-filter:blur(6px);box-shadow:0 2px 10px rgba(0,0,0,.12);font-size:12px;font-weight:600;display:flex;gap:8px;align-items:center}
+  .panel input[type=range]{width:150px}
+  #v-help{font-weight:500;color:#5b6676;max-width:300px;line-height:1.35}
+  #v-joy{position:fixed;left:22px;bottom:70px;width:128px;height:128px;border-radius:50%;background:rgba(255,255,255,.28);border:2px solid rgba(255,255,255,.7);display:none;touch-action:none;z-index:3}
+  #v-knob{position:absolute;left:44px;top:44px;width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 2px 8px rgba(0,0,0,.3)}
+  .label{position:fixed;left:0;top:0;transform:translate(-50%,-50%);font-size:11px;font-weight:700;color:#14202e;background:rgba(255,255,255,.86);padding:3px 7px;border-radius:7px;pointer-events:none;white-space:nowrap;display:none;box-shadow:0 1px 4px rgba(0,0,0,.18);text-align:center;line-height:1.2;z-index:1}
+  .label small{display:block;font-weight:500;color:#5b6676;font-size:10px}
+  #v-cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 0 0 1.5px rgba(0,0,0,.25);pointer-events:none;display:none;z-index:3}
+  .locked #v-cross{display:block}
+  #v-fade{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .22s ease;z-index:5}
+  @media (max-width:640px){.panel input[type=range]{width:110px}#v-help{display:none}}
+</style>
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}</script>
+</head>
+<body>
+
+<section class="screen active" id="s-upload">
+  <h1>Kat planından 3D ev turu</h1>
+  <p class="lead">Mimari kat planlarınızı yükleyin; duvarlar, kapılar, pencereler, odalar ve merdiven otomatik okunur. Sonucu plan üzerinde kontrol edip evi maket olarak inceleyebilir, içinde yürüyebilirsiniz.</p>
+  <div id="drop" tabindex="0">
+    <b>PDF kat planlarını buraya bırakın</b>
+    <span>ya da seçmek için tıklayın · her kat ayrı PDF veya tek PDF'te ayrı sayfalar</span>
+    <input type="file" id="file" accept=".pdf,.dwg,application/pdf" multiple hidden>
+  </div>
+  <div class="notes">
+    <div>🔒 Dosyalarınız cihazınızdan çıkmaz: okuma ve 3D oluşturma tamamen tarayıcınızda yapılır.</div>
+    <div>📐 AutoCAD'den katmanlarıyla dışa aktarılmış vektör PDF gerekir (taranmış görüntü değil). Ölçek, plandaki ölçü yazılarından bulunur.</div>
+    <div>🗂 DWG desteği hazırlanıyor. Şimdilik AutoCAD'de “PDF olarak yazdır / Dışa aktar” ile PDF alın.</div>
+  </div>
+  <div id="status"></div>
+</section>
+
+<section class="screen" id="s-review">
+  <div class="bar">
+    <h2>Planı kontrol edin</h2>
+    <div class="settings">
+      <label>Kat yüksekliği <input id="in-fh" type="number" step="0.05" min="2.4" max="5" value="3.00"> m</label>
+      <label>Tavan (net) <input id="in-h" type="number" step="0.05" min="2.2" max="4.5" value="2.70"> m</label>
+    </div>
+    <button id="bRestart">Başka plan yükle</button>
+    <button class="primary" id="bBuild">3D modeli oluştur →</button>
+  </div>
+  <p class="summary" id="summary"></p>
+  <div id="cards"></div>
+</section>
+
+<section class="screen" id="s-view"></section>
+
+<script type="module">
+import { readPdf } from './src/pdf-reader.js';
+import { analyzeFloor, assemble, floorOrderFromTitle, DEFAULTS } from './src/analyze.js';
+import { drawReview, roomStatusText } from './src/review.js';
+import { createViewer } from './src/viewer.js';
+
+const $ = id => document.getElementById(id);
+const show = id => document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let floors = [], viewer = null;
+
+// ── yükleme
+const drop = $('drop'), file = $('file');
+drop.onclick = () => file.click();
+drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') file.click(); };
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); handleFiles([...e.dataTransfer.files]); };
+file.onchange = () => { handleFiles([...file.files]); file.value = ''; };
+
+async function handleFiles(list) {
+  const st = $('status'); st.innerHTML = '';
+  const pdfs = list.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
+  const dwgs = list.filter(f => /\.dwg$/i.test(f.name));
+  if (dwgs.length) st.innerHTML += `<div class="err">${dwgs.map(f => esc(f.name)).join(', ')}: DWG okuma henüz hazır değil. Lütfen planı AutoCAD'den PDF olarak dışa aktarın.</div>`;
+  if (!pdfs.length) { if (!dwgs.length) st.innerHTML += `<div class="err">PDF dosyası seçilmedi.</div>`; return; }
+  const sources = await Promise.all(pdfs.map(async f => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+  await processSources(sources);
+}
+
+async function processSources(sources) {
+  const st = $('status');
+  st.insertAdjacentHTML('beforeend', `<div id="busy">Planlar okunuyor…</div>`);
+  const found = [], errors = [];
+  for (const src of sources) {
+    let doc;
+    try { doc = await readPdf(src.data ?? src.url); }
+    catch (e) { errors.push(`${src.name}: PDF açılamadı (${e.message}).`); continue; }
+    doc.pages.forEach((pg, i) => {
+      const label = doc.pages.length > 1 ? `${src.name} · sayfa ${i + 1}` : src.name;
+      try {
+        const f = analyzeFloor(pg, { fileName: src.name });
+        f.label = label;
+        f.order = floorOrderFromTitle(f.title, src.name);
+        found.push(f);
+      } catch (e) { errors.push(`${label}: ${e.message}`); }
+    });
+  }
+  $('busy')?.remove();
+  errors.forEach(m => st.insertAdjacentHTML('beforeend', `<div class="err">${esc(m)}</div>`));
+  if (!found.length) return;
+  // kat sırası: başlıktan (ZEMİN, 1. NORMAL KAT …), bulunamazsa yükleme sırası
+  found.forEach((f, i) => { f.uploadIdx = i; });
+  found.sort((a, b) => (a.order ?? 100 + a.uploadIdx) - (b.order ?? 100 + b.uploadIdx));
+  found.forEach((f, i) => (f.level = i));
+  floors = found;
+  show('s-review');
+  renderReview();
+}
+
+// ── kontrol ekranı
+const levelName = i => i === 0 ? 'Zemin kat' : `${i}. kat`;
+function renderReview() {
+  const cards = $('cards'); cards.innerHTML = '';
+  let ok = 0, total = 0;
+  floors.forEach(f => f.rooms.forEach(r => { if (r.labelArea != null) { total++; if (r.check === 'ok') ok++; } }));
+  $('summary').innerHTML = `${floors.length} kat · ${floors.reduce((s, f) => s + f.rooms.length, 0)} oda · ` +
+    `alanı yazılı ${total} odanın <b>${ok}</b> tanesi planla uyuşuyor (±%8). Turuncu/kırmızı işaretli odaları plan üzerinde kontrol edin.`;
+  floors.forEach((f, idx) => {
+    const doors = f.openings.filter(o => o.kind === 'door').length, wins = f.openings.filter(o => o.kind === 'window').length;
+    const card = document.createElement('div'); card.className = 'card';
+    card.innerHTML = `
+      <div class="card-head">
+        <select data-i="${idx}">${floors.map((_, k) => `<option value="${k}" ${k === f.level ? 'selected' : ''}>${levelName(k)}</option>`).join('')}</select>
+        <b>${esc(f.label)}</b>
+        <span class="meta">${f.rooms.length} oda · ${doors} kapı · ${wins} pencere${f.stair ? ` · merdiven ${f.stair.n} basamak` : ''} · ölçek ≈ 1/${f.scale.ratio}</span>
+        <button data-del="${idx}">Kaldır</button>
+      </div>
+      <div class="card-body">
+        <div><div class="canvas-wrap"><canvas></canvas></div>
+          <div class="legend"><span><i style="background:#2c2f36"></i>duvar</span><span><i style="background:#1eaa50"></i>kapı</span><span><i style="background:#2882e6"></i>pencere</span><span><i style="background:#f5c03c"></i>merdiven</span><span><i style="background:rgba(46,160,90,.45)"></i>oda (uyuyor)</span><span><i style="background:rgba(235,150,30,.45)"></i>oda (fark var)</span></div>
+        </div>
+        <div><table>${f.rooms.map(r => { const s = roomStatusText(r); return `<tr><td>${esc(r.name)}</td><td class="num">${r.labelArea != null ? r.labelArea.toFixed(2) : '–'}</td><td class="num">${r.leaked ? '–' : r.area.toFixed(2)}</td><td><span class="chip ${s.cls}">${esc(s.t)}</span></td></tr>`; }).join('')}
+          </table>
+          <p class="legend">Sütunlar: oda · plandaki m² · bulunan m² · durum</p>
+          ${f.warnings.map(w => `<div class="err">${esc(w)}</div>`).join('')}
+        </div>
+      </div>`;
+    cards.appendChild(card);
+    const cv = card.querySelector('canvas');
+    drawReview(cv, f, { maxW: Math.max(700, Math.min(1400, cards.clientWidth * 1.4)) });
+  });
+  cards.querySelectorAll('select').forEach(sel => sel.onchange = () => {
+    const f = floors[+sel.dataset.i], to = +sel.value, other = floors.find(x => x.level === to);
+    if (other) other.level = f.level; f.level = to;
+    floors.sort((a, b) => a.level - b.level); renderReview();
+  });
+  cards.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    floors.splice(+b.dataset.del, 1); floors.forEach((f, i) => (f.level = i));
+    if (!floors.length) { show('s-upload'); return; } renderReview();
+  });
+  // canvas CSS genişliği kartın genişliğine sığsın
+  cards.querySelectorAll('canvas').forEach(c => { c.style.width = '100%'; c.style.height = 'auto'; });
+}
+$('bRestart').onclick = () => { floors = []; $('status').innerHTML = ''; show('s-upload'); };
+$('bBuild').onclick = build;
+
+function build() {
+  const fh = parseFloat($('in-fh').value) || DEFAULTS.floorHeight, h = Math.min(parseFloat($('in-h').value) || DEFAULTS.clearHeight, fh - 0.15);
+  DEFAULTS.clearHeight = h;
+  const model = assemble(floors, { floorHeight: fh });
+  model.clearHeight = h;
+  show('s-view');
+  if (viewer) viewer.dispose();
+  const t = floors.map(f => f.title).find(Boolean) || '';
+  const parcel = (t.match(/\d+\s*ADA\s*\d+\s*PARSEL/i) || [])[0];
+  viewer = createViewer($('s-view'), model, { title: parcel || 'Ev turu', subtitle: `${floors.length} kat · plandan otomatik üretildi` });
+  viewer.onBack = () => { viewer.dispose(); viewer = null; show('s-review'); };
+  if (model.warnings.length) console.warn(model.warnings.join('\n'));
+  window.__app = viewer;
+}
+
+// geliştirme: yerel sunucuda ?test=1 örnek planları yükler (yayında çalışmaz)
+const q = new URLSearchParams(location.search);
+if (q.get('test') && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+  await processSources([{ name: '171-8 zemin kat etüd.pdf', url: 'test-plans/171-8-zemin.pdf' }, { name: '171-8 1.normal kat etüd.pdf', url: 'test-plans/171-8-normal.pdf' }]);
+  if (q.get('go') === '3d') build();
+}
+window.__floors = () => floors;
+</script>
+</body>
+</html>

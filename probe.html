@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Analiz testi</title>
+<style>body{font:13px system-ui;margin:10px} canvas{display:block;margin:8px 0;border:1px solid #ddd} pre{font-size:11px}</style></head>
+<body><div id="out"></div>
+<script type="module">
+import { readPdf } from './src/pdf-reader.js';
+import { analyzeFloor, assemble } from './src/analyze.js';
+import { drawReview } from './src/review.js';
+const files = ['test-plans/171-8-zemin.pdf', 'test-plans/171-8-normal.pdf'];
+const report = [];
+const floors = [];
+for (const f of files) {
+  const t0 = performance.now();
+  const { pages: [pg] } = await readPdf(f);
+  const t1 = performance.now();
+  let fl;
+  try { fl = analyzeFloor(pg, { fileName: f }); } catch (e) { report.push({ f, error: e.message, stack: e.stack }); continue; }
+  const t2 = performance.now();
+  floors.push(fl);
+  const c = document.createElement('canvas'); document.getElementById('out').append(c);
+  drawReview(c, fl, { maxW: 1100, debugIdx: true });
+  report.push({
+    f, okuma_ms: Math.round(t1 - t0), analiz_ms: Math.round(t2 - t1), grid: [fl.W, fl.H], olcek: '1/' + fl.scale.ratio, oy: fl.scale.votes + '/' + fl.scale.total,
+    rooms: fl.rooms.map(r => `${r.name}: plan ${r.labelArea} bulunan ${r.area.toFixed(2)} kenar ${(r.edgeLen ?? 0).toFixed(2)} ${r.check} ${r.material}`),
+    openings: fl.openings.map((o, i) => i + ' ' + `${o.kind} ${o.tag || '-'} w${o.width.toFixed(2)} t${o.thick.toFixed(2)} h${(o.height ?? 0).toFixed(2)} sill${(o.sill ?? 0).toFixed(2)} @${o.cx.toFixed(2)},${o.cz.toFixed(2)} ${o.hinge != null ? 'kanat' : ''}`),
+    tags: fl.tags.filter(t => /^K/.test(t.s)).map(t => `${t.s} @${t.p[0].toFixed(2)},${t.p[1].toFixed(2)}`),
+    stair: fl.stair ? { n: fl.stair.n, cells: fl.stair.cells.length } : null, warnings: fl.warnings, title: fl.title
+  });
+}
+if (floors.length) { const a = assemble(floors); report.push({ assemble: a.warnings, fp: floors.map(f => f.footprintBB) }); }
+window.__report = report; window.__floors = floors; window.__done = true;
+const pre = document.createElement('pre'); pre.textContent = JSON.stringify(report, null, 1); document.getElementById('out').prepend(pre);
+</script></body></html>

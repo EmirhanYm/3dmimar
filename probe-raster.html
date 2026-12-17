@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>PDF görüntü</title><style>body{margin:0;background:#fff}</style></head>
+<body><canvas id="c"></canvas>
+<script type="module">
+import * as pdfjs from 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs';
+pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs';
+const q = new URLSearchParams(location.search);
+const doc = await pdfjs.getDocument(q.get('f') || 'test-plans/171-8-zemin.pdf').promise;
+const page = await doc.getPage(1);
+const s = +(q.get('s') || 3), rot = +(q.get('r') || 90);
+const vp = page.getViewport({ scale: s, rotation: rot });
+const c = document.getElementById('c'); c.width = vp.width; c.height = vp.height;
+await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+const [x, y] = [+(q.get('x') || 0), +(q.get('y') || 0)];
+window.scrollTo(x, y); window.__done = true;
+</script></body></html>
