@@ -76,7 +76,7 @@
   #v-cross{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:rgba(255,255,255,.85);box-shadow:0 0 0 1.5px rgba(0,0,0,.25);pointer-events:none;display:none;z-index:3}
   .locked #v-cross{display:block}
   #v-fade{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .22s ease;z-index:5}
-  @media (max-width:640px){.panel input[type=range]{width:110px}#v-help{display:none}}
+  @media (max-width:640px){.panel input[type=range]{width:110px}#v-help{display:none}#v-rooms{top:112px}}
 </style>
 <script type="importmap">{"imports":{
   "three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -89,14 +89,14 @@
   <h1>Kat planından 3D ev turu</h1>
   <p class="lead">Mimari kat planlarınızı yükleyin; duvarlar, kapılar, pencereler, odalar ve merdiven otomatik okunur. Sonucu plan üzerinde kontrol edip evi maket olarak inceleyebilir, içinde yürüyebilirsiniz.</p>
   <div id="drop" tabindex="0">
-    <b>PDF kat planlarını buraya bırakın</b>
-    <span>ya da seçmek için tıklayın · her kat ayrı PDF veya tek PDF'te ayrı sayfalar</span>
+    <b>DWG ya da PDF kat planlarını buraya bırakın</b>
+    <span>ya da seçmek için tıklayın · bütün katlar tek dosyada ya da ayrı ayrı olabilir</span>
     <input type="file" id="file" accept=".pdf,.dwg,application/pdf" multiple hidden>
   </div>
   <div class="notes">
     <div>🔒 Dosyalarınız cihazınızdan çıkmaz: okuma ve 3D oluşturma tamamen tarayıcınızda yapılır.</div>
-    <div>📐 AutoCAD'den katmanlarıyla dışa aktarılmış vektör PDF gerekir (taranmış görüntü değil). Ölçek, plandaki ölçü yazılarından bulunur.</div>
-    <div>🗂 DWG desteği hazırlanıyor. Şimdilik AutoCAD'de “PDF olarak yazdır / Dışa aktar” ile PDF alın.</div>
+    <div>🗂 DWG: dosyadaki kat planları başlıklarından bulunur, kesit ve görünüşler atlanır. Duvarlar DUVAR ya da WALL gibi adlı bir katmanda olmalı.</div>
+    <div>📐 PDF: çizgileri vektör olan PDF gerekir (taranmış görüntü değil). En iyi sonuç katmanlı PDF'tedir; katman yoksa duvarlar çizimden tanınır. Ölçek, plandaki ölçü yazılarından bulunur.</div>
   </div>
   <div id="status"></div>
 </section>
@@ -119,9 +119,11 @@
 
 <script type="module">
 import { readPdf } from './src/pdf-reader.js';
+import { readDwg } from './src/dwg-reader.js';
 import { analyzeFloor, assemble, floorOrderFromTitle, DEFAULTS } from './src/analyze.js';
 import { drawReview, roomStatusText } from './src/review.js';
 import { createViewer } from './src/viewer.js';
+import { loadParts } from './src/parts.js';
 
 const $ = id => document.getElementById(id);
 const show = id => document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
@@ -141,38 +143,41 @@ async function handleFiles(list) {
   const st = $('status'); st.innerHTML = '';
   const pdfs = list.filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
   const dwgs = list.filter(f => /\.dwg$/i.test(f.name));
-  if (dwgs.length) st.innerHTML += `<div class="err">${dwgs.map(f => esc(f.name)).join(', ')}: DWG okuma henüz hazır değil. Lütfen planı AutoCAD'den PDF olarak dışa aktarın.</div>`;
-  if (!pdfs.length) { if (!dwgs.length) st.innerHTML += `<div class="err">PDF dosyası seçilmedi.</div>`; return; }
-  const sources = await Promise.all(pdfs.map(async f => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+  if (!pdfs.length && !dwgs.length) { st.innerHTML = '<div class="err">DWG ya da PDF dosyası seçilmedi.</div>'; return; }
+  const sources = await Promise.all([...dwgs, ...pdfs].map(async f => ({ name: f.name, dwg: dwgs.includes(f), data: dwgs.includes(f) ? await f.arrayBuffer() : new Uint8Array(await f.arrayBuffer()) })));
   await processSources(sources);
 }
 
 async function processSources(sources) {
   const st = $('status');
   st.insertAdjacentHTML('beforeend', `<div id="busy">Planlar okunuyor…</div>`);
-  const found = [], errors = [];
+  const found = [], errors = [], skipped = [];
   for (const src of sources) {
     let doc;
-    try { doc = await readPdf(src.data ?? src.url); }
-    catch (e) { errors.push(`${src.name}: PDF açılamadı (${e.message}).`); continue; }
+    try { doc = src.dwg ? await readDwg(src.data ?? await (await fetch(src.url)).arrayBuffer()) : await readPdf(src.data ?? src.url); }
+    catch (e) { errors.push(src.dwg ? `${src.name}: ${e.message}` : `${src.name}: PDF açılamadı (${e.message}).`); continue; }
     doc.pages.forEach((pg, i) => {
-      const label = doc.pages.length > 1 ? `${src.name} · sayfa ${i + 1}` : src.name;
+      let label = src.dwg ? pg.title || `${src.name} · çizim ${i + 1}` : doc.pages.length > 1 ? `${src.name} · sayfa ${i + 1}` : src.name;
       try {
         const f = analyzeFloor(pg, { fileName: src.name });
-        f.label = label;
-        f.order = floorOrderFromTitle(f.title, src.name);
+        f.label = f.layers.duvar && pg.layers.length === 0 && f.title ? f.title : label;
+        f.order = floorOrderFromTitle(f.title, src.dwg ? '' : src.name);
         found.push(f);
-      } catch (e) { errors.push(`${label}: ${e.message}`); }
+      } catch (e) { (e.skip ? skipped : errors).push(`${label}: ${e.message}`); }
     });
   }
   $('busy')?.remove();
   errors.forEach(m => st.insertAdjacentHTML('beforeend', `<div class="err">${esc(m)}</div>`));
-  if (!found.length) return;
+  if (!found.length) { skipped.forEach(m => st.insertAdjacentHTML('beforeend', `<div class="err">${esc(m)}</div>`)); return; }
   // kat sırası: başlıktan (ZEMİN, 1. NORMAL KAT …), bulunamazsa yükleme sırası
   found.forEach((f, i) => { f.uploadIdx = i; });
   found.sort((a, b) => (a.order ?? 100 + a.uploadIdx) - (b.order ?? 100 + b.uploadIdx));
   found.forEach((f, i) => (f.level = i));
   floors = found;
+  // paftadaki kotlardan (0.00, 2.90 …) kat yüksekliği
+  const kots = found.map(f => f.kot), fh = kots.length > 1 && Number.isFinite(kots[0]) && Number.isFinite(kots[1]) ? +(kots[1] - kots[0]).toFixed(2) : null;
+  if (fh >= 2.4 && fh <= 5) { $('in-fh').value = fh.toFixed(2); $('in-h').value = (fh - 0.3).toFixed(2); }
+  loadParts().catch(() => {});        // plan kontrol edilirken modeller arka planda insin
   show('s-review');
   renderReview();
 }
@@ -192,7 +197,7 @@ function renderReview() {
       <div class="card-head">
         <select data-i="${idx}">${floors.map((_, k) => `<option value="${k}" ${k === f.level ? 'selected' : ''}>${levelName(k)}</option>`).join('')}</select>
         <b>${esc(f.label)}</b>
-        <span class="meta">${f.rooms.length} oda · ${doors} kapı · ${wins} pencere${f.stair ? ` · merdiven ${f.stair.n} basamak` : ''} · ölçek ≈ 1/${f.scale.ratio}</span>
+        <span class="meta">${f.rooms.length} oda · ${doors} kapı · ${wins} pencere${f.stair ? ` · merdiven ${f.stair.n} basamak` : ''} · ${f.unit ? 'birim ' + f.unit : 'ölçek ≈ 1/' + f.scale.ratio}</span>
         <button data-del="${idx}">Kaldır</button>
       </div>
       <div class="card-body">
@@ -224,7 +229,11 @@ function renderReview() {
 $('bRestart').onclick = () => { floors = []; $('status').innerHTML = ''; show('s-upload'); };
 $('bBuild').onclick = build;
 
-function build() {
+async function build() {
+  const btn = $('bBuild'), txt = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Hazırlanıyor…';
+  try { await loadParts(); } catch (e) { console.warn('Parça kütüphanesi yüklenemedi, ev eşyasız kurulacak:', e); }
+  btn.disabled = false; btn.textContent = txt;
   const fh = parseFloat($('in-fh').value) || DEFAULTS.floorHeight, h = Math.min(parseFloat($('in-h').value) || DEFAULTS.clearHeight, fh - 0.15);
   DEFAULTS.clearHeight = h;
   const model = assemble(floors, { floorHeight: fh });
@@ -243,7 +252,7 @@ function build() {
 const q = new URLSearchParams(location.search);
 if (q.get('test') && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
   await processSources([{ name: '171-8 zemin kat etüd.pdf', url: 'test-plans/171-8-zemin.pdf' }, { name: '171-8 1.normal kat etüd.pdf', url: 'test-plans/171-8-normal.pdf' }]);
-  if (q.get('go') === '3d') build();
+  if (q.get('go') === '3d') await build();
 }
 window.__floors = () => floors;
 </script>

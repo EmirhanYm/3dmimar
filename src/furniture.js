@@ -1,121 +1,50 @@
 // Mobilya: planın tefriş katmanındaki çizimler bloklara ayrılır, her blok odanın türüne ve
 // ölçüsüne göre sınıflanır ve plandaki yerinde, plandaki ölçüsünde, doğru yöne bakan bir modelle değiştirilir.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RES } from './analyze.js';
-import { MAT } from './materials.js';
+import { put, mergeStatic } from './parts.js';
 
-/* ───────── model yardımcıları ───────── */
-const geoCache = new Map();
-function rgeo(w, h, d, r) {
-  r = Math.min(r, w / 2 - 0.002, h / 2 - 0.002, d / 2 - 0.002);
-  const key = [w, h, d, r].map(v => v.toFixed(3)).join('|');
-  let g = geoCache.get(key);
-  if (!g) { g = r > 0.003 ? new RoundedBoxGeometry(w, h, d, 2, r) : new THREE.BoxGeometry(w, h, d); geoCache.set(key, g); }
-  return g;
-}
-function B(g, mat, cx, y, cz, w, h, d, cast = true) {
-  const m = new THREE.Mesh(rgeo(w, h, d, 0), mat); m.position.set(cx, y + h / 2, cz); m.castShadow = cast; m.receiveShadow = true; g.add(m); return m;
-}
-function RB(g, mat, cx, y, cz, w, h, d, r = 0.03) {
-  const m = new THREE.Mesh(rgeo(w, h, d, r), mat); m.position.set(cx, y + h / 2, cz); m.castShadow = m.receiveShadow = true; g.add(m); return m;
-}
-function cyl(g, mat, x, y, z, r, h, seg = 20, rt = r) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, r, h, seg), mat); m.position.set(x, y + h / 2, z); m.castShadow = m.receiveShadow = true; g.add(m); return m;
-}
 function grp(g, x, y, z, rotY = 0) { const o = new THREE.Group(); o.position.set(x, y, z); o.rotation.y = rotY; g.add(o); return o; }
 const FACE = { s: 0, e: Math.PI / 2, n: Math.PI, w: -Math.PI / 2 };   // yerel +z'nin baktığı yön
 
-/* ───────── modeller (standart ölçüler; boylar plandan) ───────── */
-function sofa(o, L, D, mat = MAT.fabric) {                 // yerel: arka -z, oturma +z
-  const n = L > 1.7 ? 3 : L > 1.15 ? 2 : 1, d = Math.min(D, 1.0);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) B(o, MAT.dark, sx * (L / 2 - 0.1), 0, sz * (d / 2 - 0.09), 0.04, 0.08, 0.04);
-  RB(o, mat, 0, 0.08, 0, L, 0.22, d, 0.03);
-  RB(o, mat, 0, 0.08, -d / 2 + 0.08, L, 0.74, 0.16, 0.05);
-  for (const sx of [-1, 1]) RB(o, mat, sx * (L / 2 - 0.08), 0.08, 0.02, 0.16, 0.54, d - 0.04, 0.06);
-  const inner = L - 0.32, cw = inner / n;
-  for (let i = 0; i < n; i++) {
-    const x = -inner / 2 + cw * (i + .5);
-    RB(o, mat, x, 0.30, 0.07, cw - 0.012, 0.14, d - 0.2, 0.05);
-    RB(o, mat, x, 0.44, -d / 2 + 0.21, cw - 0.02, 0.36, 0.15, 0.07);
+/* ───────── yerleşimler: Blender parçaları plandaki ölçülerle (yerel: arka -z, ön +z) ───────── */
+function sofa(o, L, D, swap) { put(o, L > 1.9 ? 'koltuk3' : L > 1.25 ? 'koltuk2' : 'koltuk1', { w: L, d: Math.min(D, 1.0), swap }); }
+function table(o, w, d) { w >= d ? put(o, 'masa', { w, d }) : put(o, 'masa', { w: d, d: w, rot: Math.PI / 2 }); }
+const chair = (o, x, z, rot) => put(o, 'sandalye', { x, z, rot });
+function bed(o, W, L) {
+  const bw = W > 2.2 ? Math.min(1.8, W - 1.0) : W, side = (W - bw) / 2;
+  put(o, bw > 1.25 ? 'yatak_cift' : 'yatak_tek', { w: bw, d: L });
+  if (side > 0.35) for (const s of [-1, 1]) {
+    const x = s * (bw / 2 + side / 2), z = -L / 2 + 0.23;
+    put(o, 'komodin', { x, z, w: Math.min(0.48, side - 0.04) }); put(o, 'abajur', { x, y: 0.5, z: z - 0.03 });
   }
 }
-function chair(o, x, z, rot, mat = MAT.oak) {
-  const c = grp(o, x, 0, z, rot);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) B(c, MAT.dark, sx * 0.19, 0, sz * 0.19, 0.03, 0.43, 0.03);
-  RB(c, mat, 0, 0.43, 0, 0.45, 0.035, 0.45, 0.01);
-  RB(c, mat, 0, 0.47, -0.21, 0.44, 0.38, 0.025, 0.01);
+function wardrobe(o, L, D) {
+  const n = Math.max(1, Math.round(L / 0.55));
+  for (let i = 0; i < n; i++) put(o, i % 2 ? 'dolap_sag' : 'dolap_sol', { x: -L / 2 + (i + 0.5) * L / n, w: L / n, d: D });
 }
-function table(o, w, d, h = 0.75, mat = MAT.oak, legs = MAT.dark) {
-  RB(o, mat, 0, h - 0.035, 0, w, 0.035, d, 0.008);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) B(o, legs, sx * (w / 2 - 0.08), 0, sz * (d / 2 - 0.08), 0.045, h - 0.035, 0.045);
-}
-function lamp(o, x, y, z) { cyl(o, MAT.brass, x, y, z, 0.06, 0.03); cyl(o, MAT.brass, x, y + 0.03, z, 0.012, 0.28); cyl(o, MAT.lampShade, x, y + 0.26, z, 0.13, 0.2, 20, 0.1); }
-function bed(o, W, L) {                                     // yerel: başucu -z
-  const bw = W > 2.2 ? Math.min(1.8, W - 1.0) : W, ns = W - bw > 0.7;
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) B(o, MAT.dark, sx * (bw / 2 - 0.02), 0, sz * (L / 2 - 0.05), 0.05, 0.08, 0.05);
-  RB(o, MAT.walnut, 0, 0.08, 0.02, bw + 0.08, 0.24, L + 0.04, 0.02);
-  RB(o, MAT.linen, 0, 0.32, 0.03, bw - 0.02, 0.22, L - 0.02, 0.06);
-  RB(o, MAT.accent, 0, 0.5, L * 0.2, bw + 0.06, 0.07, L * 0.64, 0.03);
-  RB(o, MAT.cream, 0, 0.08, -L / 2 - 0.02, bw + 0.2, 1.05, 0.09, 0.03);
-  const pw = bw > 1.2 ? 2 : 1;
-  for (let i = 0; i < pw; i++) RB(o, MAT.linen, pw === 2 ? (i ? 1 : -1) * bw * 0.25 : 0, 0.54, -L / 2 + 0.28, bw / pw - 0.18, 0.13, 0.4, 0.06);
-  if (ns) for (const sx of [-1, 1]) {
-    const x = sx * (bw / 2 + (W - bw) / 4);
-    RB(o, MAT.walnut, x, 0, -L / 2 + 0.24, Math.min(0.5, (W - bw) / 2 - 0.04), 0.48, 0.42, 0.012); lamp(o, x, 0.48, -L / 2 + 0.2);
-  }
-}
-function wardrobe(o, L, D) {                                 // yerel: kapaklar +z
-  B(o, MAT.wardrobe, 0, 0, 0, L, 2.4, D);
-  const n = Math.max(2, Math.round(L / 0.55)), fz = D / 2;
-  for (let i = 0; i <= n; i++) {
-    const u = -L / 2 + (i / n) * L;
-    if (i > 0 && i < n) B(o, MAT.dark, u, 0.06, fz, 0.006, 2.3, 0.004, false);
-    if (i < n) { const hu = u + (i % 2 ? 0.05 : L / n - 0.05); B(o, MAT.brass, hu, 0.9, fz + 0.015, 0.016, 0.4, 0.02, false); }
-  }
-}
-function toilet(o) { RB(o, MAT.white, 0, 0, 0.06, 0.24, 0.32, 0.32, 0.05); RB(o, MAT.white, 0, 0.3, 0.08, 0.37, 0.1, 0.52, 0.05); RB(o, MAT.white, 0, 0.1, -0.22, 0.38, 0.72, 0.16, 0.03); }
 function vanity(o, w, d) {
-  RB(o, MAT.walnut, 0, 0.35, 0, w, 0.46, d, 0.01);
-  RB(o, MAT.white, 0, 0.81, 0.01, w + 0.02, 0.05, d + 0.02, 0.015);
-  B(o, MAT.steel, 0, 0.86, -d / 2 + 0.06, 0.03, 0.2, 0.03); B(o, MAT.steel, 0, 1.03, -d / 2 + 0.11, 0.03, 0.03, 0.12);
-  B(o, MAT.mirror, 0, 1.15, -d / 2 - 0.005, w - 0.05, 0.75, 0.012);
+  const cw = Math.min(0.46, w * 0.86), cd = Math.min(0.36, d * 0.72);
+  put(o, 'lavabo', { w, d });
+  put(o, 'canak', { y: 0.805, z: 0.02, w: cw, d: cd });
+  put(o, 'ayna', { y: 1.15, z: -d / 2 + 0.012, w: Math.max(0.4, w - 0.1) });
 }
-function shower(o, w, d) {                                   // yerel: cam kenarlar +x ve +z
-  B(o, MAT.white, 0, 0, 0, w, 0.05, d);
-  B(o, MAT.glass, 0, 0.05, d / 2 - 0.006, w, 1.95, 0.012, false);
-  B(o, MAT.glass, w / 2 - 0.006, 0.05, 0, 0.012, 1.95, d, false);
-  B(o, MAT.steel, w / 2 - 0.012, 0.05, d / 2 - 0.012, 0.024, 1.95, 0.024);
-  cyl(o, MAT.steel, -w / 2 + 0.04, 0.9, -d / 2 + 0.04, 0.012, 1.2); cyl(o, MAT.steel, -w / 2 + 0.04, 2.08, -d / 2 + 0.04, 0.1, 0.015);
+function counter(o, L, D) {
+  const n = Math.max(1, Math.round(L / 0.6)), mw = L / n, at = i => -L / 2 + (i + 0.5) * mw;
+  const cook = Math.min(n - 1, Math.max(0, Math.round(n * 0.3 - 0.5))), sink = n > 2 ? (cook + 2 < n ? cook + 2 : cook - 2) : -1;
+  for (let i = 0; i < n; i++) {
+    put(o, i === cook ? 'firin' : i === sink || i % 3 === 0 ? 'alt_kapak' : 'alt_cekmece', { x: at(i), w: mw, d: D });
+    put(o, 'ust_dolap', { x: at(i), y: 1.45, z: -D / 2 + 0.175, w: mw });
+  }
+  put(o, 'tezgah', { y: 0.86, z: 0.015, w: L, d: D + 0.03, tileU: true });
+  put(o, 'arka_panel', { y: 0.9, z: -D / 2 + 0.006, w: L, tileU: true });
+  put(o, 'ocak', { x: at(cook), y: 0.9 });
+  if (sink >= 0) put(o, 'evye', { x: at(sink), y: 0.9 });
 }
-function bathtub(o, w, d) {                                  // yerel: uzun kenar x
-  RB(o, MAT.white, 0, 0, 0, w, 0.55, d, 0.04);
-  B(o, MAT.mirror, 0, 0.5, 0, w - 0.14, 0.06, d - 0.14, false);
-  cyl(o, MAT.steel, -w / 2 + 0.08, 0.55, 0, 0.015, 0.18);
-}
-function washer(o) {
-  RB(o, MAT.white, 0, 0, 0, 0.6, 0.85, 0.58, 0.02);
-  const d = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.02, 28), MAT.blackGlass); d.rotation.x = Math.PI / 2; d.position.set(0, 0.45, 0.29); o.add(d);
-}
-function counter(o, L, D, cook) {                            // mutfak tezgahı, yerel: ön +z
-  B(o, MAT.dark, 0, 0, -0.03, L, 0.1, D - 0.06);
-  B(o, MAT.cabinet, 0, 0.1, 0, L, 0.76, D);
-  B(o, MAT.stone, 0, 0.86, 0.015, L, 0.04, D + 0.03);
-  const n = Math.max(1, Math.round(L / 0.6));
-  for (let i = 1; i < n; i++) B(o, MAT.dark, -L / 2 + i * L / n, 0.12, D / 2, 0.004, 0.72, 0.004, false);
-  for (let i = 0; i < n; i++) B(o, MAT.steel, -L / 2 + (i + 0.5) * L / n, 0.76, D / 2 + 0.01, 0.16, 0.015, 0.02, false);
-  const cx = cook ?? -L * 0.2;
-  B(o, MAT.blackGlass, cx, 0.9, 0, 0.6, 0.006, 0.5, false);
-  B(o, MAT.steel, cx + (cx < 0 ? 1.1 : -1.1), 0.895, 0, 0.7, 0.012, 0.42, false);
-  B(o, MAT.cabinet, 0, 1.45, -D / 2 + 0.175, L, 0.75, 0.35);       // üst dolaplar
-}
-function plant(o, s) {
-  cyl(o, MAT.terra, 0, 0, 0, 0.15 * s, 0.34 * s, 16, 0.2 * s);
-  const b = new THREE.Mesh(new THREE.IcosahedronGeometry(0.3 * s, 1), MAT.green); b.position.set(0, 0.62 * s, 0); b.scale.y = 1.25; b.castShadow = true; o.add(b);
-}
-function tvUnit(o, L, D) {
-  RB(o, MAT.walnut, 0, 0.12, 0, L, 0.4, D, 0.01); B(o, MAT.dark, 0, 0, 0, L - 0.2, 0.12, D - 0.1);
-  B(o, MAT.screen, 0, 0.95, -D / 2 + 0.05, Math.min(1.45, L * 0.6), 0.75, 0.04);
+function plant(o, s) { put(o, 'bitki', { w: 0.62 * s, h: 1.05 * s, d: 0.62 * s }); }
+function tvUnit(o, L, D) { put(o, 'tv_unite', { w: L, d: D }); put(o, 'tv', { y: 0.95, z: -D / 2 + 0.05, w: Math.min(1.45, L * 0.6), h: Math.min(0.84, L * 0.35) }); }
+function coffee(o, w, d) {
+  put(o, 'sehpa', { w, d }); put(o, 'kitaplar', { x: -w * 0.18, y: 0.38, z: d * 0.08, rot: 0.3 });
 }
 
 /* ───────── tefriş çizimini bloklara ayır ───────── */
@@ -160,9 +89,28 @@ const TYPE = [
 ];
 const roomType = name => (TYPE.find(([, re]) => re.test(name)) || ['other'])[0];
 
+// Kapı ağzını kapatan eşyanın içinden geçilebilir: kapının iki yanında 85 cm derinlikte
+// en az 55 cm açık yol kalmıyorsa yolu kesen eşyaların çarpışması kaldırılır (görüntüsü kalır).
+function clearDoorways(f, boxes, sx, sz) {
+  const pass = new Set();
+  for (const o of f.openings) {
+    if (o.kind === 'window' && !o.walkable) continue;
+    const ax = o.axis === 'x', c = ax ? o.cx + sx : o.cz + sz, m = ax ? o.cz + sz : o.cx + sx, lo = c - o.width / 2, hi = c + o.width / 2;
+    for (const s of [-1, 1]) {
+      const d0 = m, d1 = m + s * (o.thick / 2 + 0.85), a = Math.min(d0, d1), b = Math.max(d0, d1);
+      const hit = boxes.filter(q => { const [u0, u1, v0, v1] = ax ? [q.x1, q.x2, q.z1, q.z2] : [q.z1, q.z2, q.x1, q.x2]; return u1 > lo && u0 < hi && v1 > a && v0 < b; });
+      if (!hit.length) continue;
+      const iv = hit.map(q => ax ? [q.x1, q.x2] : [q.z1, q.z2]).sort((p, q) => p[0] - q[0]);
+      let at = lo, gap = 0; for (const [u0, u1] of iv) { gap = Math.max(gap, u0 - at); at = Math.max(at, u1); } gap = Math.max(gap, hi - at);
+      if (gap < Math.min(0.55, o.width - 0.1)) hit.forEach(q => pass.add(q));
+    }
+  }
+  return boxes.filter(q => !pass.has(q));
+}
+
 export function furnishFloor({ f, L, group, colBoxes, y0 }) {
   if (!f.furniture?.length) return;
-  const sx = f.shift[0], sz = f.shift[1];
+  const sx = f.shift[0], sz = f.shift[1], firstBox = colBoxes.length;
   const wallNear = (x, z) => { const i = L.cellAt(x + sx, z + sz); return i < 0 || f.wall[i] || f.outside[i]; };
   // bir kenarın duvara yakınlığı: kenar boyunca örnek noktaların kaçı 25 cm içinde duvar görüyor
   const sideWall = (b, side) => {
@@ -189,13 +137,16 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
   };
   const texts = f.furnitureTexts || [];
   const placed = [];
+  const furn = new THREE.Group(); group.add(furn); group.userData.furn = furn;
   const OPP = { n: 's', s: 'n', e: 'w', w: 'e' };
 
-  for (const b of blocks(f)) {
+  const all = blocks(f);
+  for (const b of all) {
     const w = b.x1 - b.x0, d = b.z1 - b.z0, cx = (b.x0 + b.x1) / 2, cz = (b.z0 + b.z1) / 2;
     const room = roomOf(cx, cz); if (!room) continue;
     const type = roomType(room.name), Lg = Math.max(w, d), Sh = Math.min(w, d), alongX = w >= d;
     const curves = (b.paths || []).filter(p => p.curve).length;
+    const rings = f.furniture.filter(p => { if (!p.curve || !p.closed) return false; const [x, z] = p.pts[0]; return x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1; }).length;      // blok içindeki kapalı yuvarlaklar (ocak gözü, evye)
     const walls = { n: sideWall(b, 'n'), s: sideWall(b, 's'), e: sideWall(b, 'e'), w: sideWall(b, 'w') };
     const wx = cx + sx, wz = cz + sz;
     const near = re => texts.some(t => re.test(t.s) && Math.hypot(t.p[0] - cx, t.p[1] - cz) < 0.9);
@@ -203,6 +154,8 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
     const best = sides => (walls[sides[0]] >= walls[sides[1]] ? sides[0] : sides[1]);
     const maxWall = sides => Math.max(...sides.map(s => walls[s]));
     let kind = null;
+    // uzun banyo tezgahının içine çizilmiş lavabo ayrı blok çıkar: tezgah kendi lavabosuyla gelir
+    if (type === 'bath' && all.some(o => o !== b && Math.max(o.x1 - o.x0, o.z1 - o.z0) > 1.9 && cx > o.x0 && cx < o.x1 && cz > o.z0 && cz < o.z1)) continue;
 
     if (type === 'bath') {
       if (near(/[çc]ama[şs][ıi]r/iu) && Sh > 0.5 && Lg < 0.75) kind = 'washer';
@@ -212,7 +165,10 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
       else if (Lg <= 0.9 && Sh >= 0.28) {
         // klozet duvara dik (kısa kenarı duvarda), lavabo duvar boyunca (uzun kenarı duvarda)
         const sW = maxWall(shortSides), lW = maxWall(longSides);
-        kind = (Lg / Sh >= 1.2 && sW > lW + 0.1) || (Lg / Sh >= 1.2 && Math.abs(sW - lW) <= 0.1 && Lg >= 0.55 && curves) ? 'toilet' : 'vanity';
+        // iki kenarı da duvarda (köşede) ise: yuvarlağı bloğun ortasında duran lavabodur, kaçık duran klozettir
+        const bowl = (b.paths || []).filter(p => p.curve).map(p => { let a = 1e9, z = -1e9; for (const v of p.pts) { const q = alongX ? v[0] : v[1]; a = Math.min(a, q); z = Math.max(z, q); } return Math.abs((a + z) / 2 - (alongX ? cx : cz)); });
+        if (bowl.length === 1 && bowl[0] < 0.06 && sW > 0.5 && lW > 0.5) kind = 'vanity';
+        else kind = (Lg / Sh >= 1.2 && sW > lW + 0.1) || (Lg / Sh >= 1.2 && Math.abs(sW - lW) <= 0.1 && Lg >= 0.55 && curves) ? 'toilet' : 'vanity';
       }
     } else if (type === 'kitchen') {
       if (Sh >= 0.5 && Sh <= 0.9 && Lg >= 1.2) kind = 'counter';
@@ -223,7 +179,11 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
       else if (Sh > 1.0 && !curves) kind = 'wardrobeL';
       else if (Sh >= 0.6 && Lg <= 2.4 && Sh <= 1.0) kind = 'sofa';
     } else if (type === 'living') {
-      if (Sh >= 1.1 && Lg >= 1.5) kind = 'dining';
+      // açık mutfaklı yaşama alanı: ocak gözleri çizilmiş duvar boyu tezgah; çevresinde sandalye kareleri olan masa
+      const seats = all.filter(o => { const a = o.x1 - o.x0, c = o.z1 - o.z0; return o !== b && Math.max(a, c) <= 0.55 && Math.min(a, c) >= 0.3 && Math.max(o.x0 - b.x1, b.x0 - o.x1, o.z0 - b.z1, b.z0 - o.z1) < 0.25; }).length;
+      if (Sh >= 0.5 && Sh <= 0.75 && Lg >= 1.6 && rings >= 3 && maxWall(longSides) >= 0.6) kind = 'counter';
+      else if (seats >= 2 && Sh >= 0.6 && Lg >= 0.8) kind = 'dining';
+      else if (Sh >= 1.1 && Lg >= 1.5) kind = 'dining';
       else if (Sh >= 0.6 && Sh <= 1.05 && Lg >= 0.6 && Lg <= 3.0) kind = 'sofa';
       else if (Sh >= 0.3 && Sh < 0.6 && Lg >= 1.2) kind = 'tv';
       else if (Sh >= 0.8 && Lg <= 1.4) kind = 'coffee';
@@ -258,24 +218,24 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
     }
 
     const rot = FACE[face];
-    const o = grp(group, wx, y0, wz, rot);
+    const o = grp(furn, wx, y0, wz, rot);
     let tw = 0, td = 0;
     const local = (a, b2) => (face === 'n' || face === 's') ? [a, b2] : [b2, a];   // (uzun, kısa) → yerel genişlik/derinlik
     const [LL, DD] = local(w, d);
     switch (kind) {
       case 'bed': bed(o, LL, DD); break;
       case 'wardrobe': wardrobe(o, LL, DD); break;
-      case 'sofa': sofa(o, LL, DD, type === 'living' ? (Lg < 1.1 ? MAT.fabric2 : MAT.fabric) : MAT.fabric2); break;
-      case 'armchair': sofa(o, Math.max(0.6, LL), Math.max(0.6, DD), MAT.cream); break;
+      case 'sofa': sofa(o, LL, DD, type === 'living' && Lg >= 1.1 ? null : { kumas: 'kumas_koyu' }); break;
+      case 'armchair': put(o, 'dis_koltuk'); break;
       case 'tv': tvUnit(o, LL, DD); break;
-      case 'coffee': table(o, LL * 0.85, DD * 0.85, 0.38, MAT.walnut, MAT.walnut); break;
+      case 'coffee': coffee(o, LL * 0.85, DD * 0.85); break;
       case 'counter': counter(o, LL, DD); break;
       case 'plant': plant(o, Math.max(0.8, Lg / 0.5)); break;
-      case 'toilet': toilet(o); break;
+      case 'toilet': put(o, 'klozet', { z: -DD / 2 + 0.31 }); break;
       case 'vanity': vanity(o, Math.min(LL, 0.9), Math.min(DD, 0.55)); break;
-      case 'washer': washer(o); break;
-      case 'shower': shower(o, LL, DD); break;
-      case 'tub': bathtub(o, LL, DD); break;
+      case 'washer': put(o, 'camasir'); break;
+      case 'shower': put(o, 'dus', { w: LL, d: DD }); break;
+      case 'tub': put(o, 'kuvet', { w: LL, d: DD }); break;
       case 'bathCounter': {          // uzun banyo tezgahı; yazısı varsa bir ucunda çamaşır makinesi
         const wt = texts.find(t => /[çc]ama[şs][ıi]r/iu.test(t.s) && Math.hypot(t.p[0] - cx, t.p[1] - cz) < Lg / 2 + 0.6);
         let vw = LL, vx = 0;
@@ -283,7 +243,7 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
           const along = (face === 'n' || face === 's') ? wt.p[0] - cx : wt.p[1] - cz;
           const sgn = (face === 's' || face === 'w') ? 1 : -1;                    // yerel x'in dünya yönü
           const end = Math.sign(along * sgn) || 1;
-          const wg = grp(o, end * (LL / 2 - 0.31), 0, -DD / 2 + 0.3); washer(wg);
+          put(o, 'camasir', { x: end * (LL / 2 - 0.31), z: -DD / 2 + 0.3 });
           vw = LL - 0.66; vx = -end * 0.33;
         }
         const vg = grp(o, vx, 0, 0); vanity(vg, vw, Math.min(DD, 0.55));
@@ -309,10 +269,10 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
         for (const s of [-1, 1]) {
           const px = ax ? s * (w / 2 - 0.4) : 0, pz = ax ? 0 : s * (d / 2 - 0.4);
           const g2 = grp(o, px, 0, pz, ax ? (s > 0 ? FACE.w : FACE.e) : (s > 0 ? FACE.n : FACE.s));
-          sofa(g2, 0.75, 0.75, MAT.cream);
+          put(g2, 'dis_koltuk');
           colBoxes.push({ x1: wx + px - 0.33, x2: wx + px + 0.33, z1: wz + pz - 0.33, z2: wz + pz + 0.33, y1: y0, y2: y0 + 0.8 });
         }
-        const tg = grp(o, 0, 0, 0); cyl(tg, MAT.white, 0, 0.43, 0, 0.27, 0.03, 28); cyl(tg, MAT.dark, 0, 0, 0, 0.03, 0.43, 10);
+        put(o, 'dis_sehpa');
         break;
       }
       case 'dining': {
@@ -351,5 +311,7 @@ export function furnishFloor({ f, L, group, colBoxes, y0 }) {
       ...(kind === 'dining' ? { tw: r2(tw), td: r2(td) } : {}),
       ...(kind === 'wardrobeL' ? { sides: ['n', 's', 'e', 'w'].filter(s => walls[s] >= 0.5) } : {}) });
   }
+  const free = clearDoorways(f, colBoxes.splice(firstBox), sx, sz); colBoxes.push(...free);
   group.userData.furniture = placed;
+  mergeStatic(furn);
 }

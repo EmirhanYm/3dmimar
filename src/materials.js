@@ -7,16 +7,10 @@ export const ENV = 0.95;
 const std = (c, r = .8, m = 0, extra = {}) => { const mt = new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m, ...extra }); mt.envMapIntensity = ENV; return mt; };
 
 export const MAT = {
-  wall: std(0xf0ece4, .94), slab: std(0xeeebe4, .95), roofTop: std(0xc9c6bf, .9), skirt: std(0xfafaf7, .45),
-  sill: std(0xe4e0d8, .35), oak: std(0xc49a68, .55), walnut: std(0x5b3f2b, .5), doorLeaf: std(0xf7f5f0, .42),
-  fabric: std(0xb3b6ae, .97), fabric2: std(0x506578, .97), cream: std(0xe8e0d0, .97), linen: std(0xf4f2ed, .97),
-  white: std(0xfbfbfa, .18), dark: std(0x232427, .5), steel: std(0xc5cace, .22, .9), brass: std(0xb39260, .32, .85),
-  blackGlass: std(0x0f1012, .06, .2), cabinet: std(0xdedad2, .55), stone: std(0x3a3938, .28), wardrobe: std(0xebe6dc, .55),
+  wall: std(0xf6f2ea, .94), slab: std(0xf4f1ea, .95), roofTop: std(0xc9c6bf, .9), skirt: std(0xfafaf7, .45),
+  sill: std(0xe4e0d8, .35), oak: std(0xc49a68, .55), walnut: std(0x5b3f2b, .5),
   glass: new THREE.MeshPhysicalMaterial({ color: 0xdcefff, transparent: true, opacity: .12, roughness: .02, metalness: 0, reflectivity: .6, depthWrite: false, envMapIntensity: 1.4 }),
-  frame: std(0x33373b, .45, .5), green: std(0x557f4b, .9), grass: std(0xffffff, 1), path: std(0xbcb8ae, .9),
-  bark: std(0x6a5038, .9), rug: std(0xcfc3ad, 1), accent: std(0x8aa79a, .97), terra: std(0xb9785c, .9),
-  screen: std(0x0c0d10, .12, .3), mirror: std(0xdde6ee, .02, 1), lampShade: std(0xf3ece0, .9, 0, { emissive: 0xffe9c4, emissiveIntensity: .35 }),
-  ceilLamp: std(0xffffff, .6, 0, { emissive: 0xfff4de, emissiveIntensity: .9 })
+  frame: std(0x33373b, .45, .5), grass: std(0xffffff, 1)
 };
 
 function canvas(w, h, draw) {
@@ -107,7 +101,7 @@ function tiles(rgb, grout, veins) {
 const grassTex = (() => {
   const c = canvas(512, 512, g => {
     const r = rng(42); g.fillStyle = '#8ea67c'; g.fillRect(0, 0, 512, 512);
-    for (let k = 0; k < 60; k++) { g.fillStyle = `rgba(${r() < .5 ? '110,140,90' : '150,170,120'},${.15 + r() * .2})`; g.beginPath(); g.arc(r() * 512, r() * 512, 20 + r() * 60, 0, 7); g.fill(); }
+    for (let k = 0; k < 60; k++) { g.fillStyle = `rgba(${r() < .5 ? '110,140,90' : '150,170,120'},${.05 + r() * .08})`; g.beginPath(); g.arc(r() * 512, r() * 512, 20 + r() * 60, 0, 7); g.fill(); }
     for (let k = 0; k < 9000; k++) { g.fillStyle = `rgba(${r() < .5 ? '70,100,55' : '175,195,140'},${.15 + r() * .25})`; g.fillRect(r() * 512, r() * 512, 1, 2 + r() * 3); }
   });
   const t = tex(c); t.repeat.set(60, 60); return t;

@@ -2,30 +2,15 @@
 // Koordinatlar: metre, x sağa, z aşağı (plan görünümü), y yukarı (3D).
 // Yöntem: plan RES çözünürlüklü bir ızgaraya çizilir, bulma işlemleri ızgarada yapılır.
 
+import { findStair } from './stairs.js';
+import { classifyLayer } from './layers.js';
+import { inferLayers } from './layerless.js';
+
 export const RES = 0.025;                 // ızgara hücresi: 2.5 cm
 // Duvar maskesi çizgi kalınlığı ve kenar yumuşatma yüzünden her yüzde ≈2 cm taşar.
 // 171-8 planlarının 17 odasında (plan alanı − bulunan) / çevre ölçülerek bulundu: 0.015–0.027 m, ortanca 0.023.
 const EDGE_FIX = 0.022;
 export const DEFAULTS = { floorHeight: 3.0, clearHeight: 2.7, doorHead: 2.1, windowSill: 0.9, windowHeight: 1.5 };
-
-/* ───────── katman sınıflandırma (Türkçe ve İngilizce yaygın adlar) ───────── */
-const LAYER_RULES = [
-  ['wall', /duvar|wall|perde|kolon|column|beton|tu[gğ]la|bims|gazbeton/iu],
-  ['door', /kap[ıi]|door/iu],
-  ['window', /pencere|window|do[gğ]rama|^cam|glaz/iu],
-  ['tag', /^poz|tag/iu],
-  ['material', /malzeme|material/iu],
-  ['room', /mahal|room|space|oda ad/iu],
-  ['dim', /[öo]l[çc]|dim|kot|nolcu/iu],
-  ['furniture', /tefri[şs]|furn|mobil|e[şs]ya/iu],
-  ['hatch', /tarama|hatch|desen/iu],
-  ['frame', /pafta|[çc]er[çc]eve|frame|logo|yaz[ıi]|title|ba[şs]l[ıi]k/iu]
-];
-export function classifyLayer(name) {
-  if (name == null) return 'none';
-  for (const [k, re] of LAYER_RULES) if (re.test(name)) return k;
-  return 'other';
-}
 
 /* ───────── yardımcılar ───────── */
 const hyp = Math.hypot;
@@ -106,10 +91,13 @@ function detectScale(page, kindOf) {
 /* ───────── bir kat planının analizi ───────── */
 export function analyzeFloor(page, { fileName = '' } = {}) {
   const warnings = [];
+  // duvar katmanı yoksa katmanlar çizimin kendisinden çıkarılır
+  let known = null;
+  if (!page.mPerUnit && !page.layers.some(l => classifyLayer(l) === 'wall')) ({ page, sc: known } = inferLayers(page, p => detectScale(p, () => 'none')));
   const kinds = {}; for (const l of page.layers) kinds[l] = classifyLayer(l);
   const kindOf = l => (l == null ? 'none' : (kinds[l] ?? classifyLayer(l)));
   const hasLayer = k => Object.values(kinds).includes(k);
-  if (!hasLayer('wall')) throw new Error('Bu PDF\'te duvar katmanı bulunamadı. Bu sürüm, AutoCAD\'den katmanlarıyla dışa aktarılmış PDF\'leri okuyabiliyor.');
+  if (!hasLayer('wall')) throw new Error('Duvar katmanı bulunamadı. Katmanlarıyla dışa aktarılmış vektör PDF ya da DWG gerekiyor.');
 
   // 1) yön: oda yazıları yatay okunacak şekilde döndür
   const rotSrc = page.texts.filter(t => kindOf(t.layer) === 'room').length ? page.texts.filter(t => kindOf(t.layer) === 'room') : page.texts;
@@ -118,7 +106,7 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
   const q = votes.indexOf(Math.max(...votes)), R = -q * Math.PI / 2, cR = Math.cos(R), sR = Math.sin(R);
 
   // 2) ölçek
-  const sc = detectScale(page, kindOf);
+  const sc = known ?? (page.mPerUnit ? { cmPerPt: page.mPerUnit * 100, votes: 0, total: 0 } : detectScale(page, kindOf));     // DWG gerçek ölçüyle çizilir
   if (!sc) throw new Error('Ölçek bulunamadı: planda ölçü yazısı ve ölçü çizgisi eşleşmedi.');
   const mPerPt = sc.cmPerPt / 100;
   const M = ([x, y]) => [(x * cR - y * sR) * mPerPt, -(x * sR + y * cR) * mPerPt];
@@ -178,6 +166,20 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
     const path = new Path2D(); const c1 = P(lo, 0), c2 = P(hi, 0), c3 = P(hi, perp), c4 = P(lo, perp);
     path.moveTo(...c1); path.lineTo(...c2); path.lineTo(...c3); path.lineTo(...c4); path.closePath(); g.fill(path);
   }
+  // eğik duvardaki doğrama: boşluk bulma yatay/dikey duvarlarda çalışır, bu yüzden eğik pencere duvar sayılıp kapatılır (oda dışarı sızmasın)
+  if (page.mPerUnit) {
+    const ob = [];
+    for (const p of page.paths) if (['window', 'door'].includes(kindOf(p.layer)) && !p.curve) for (let i = 1; i < p.pts.length; i++) {
+      const a = M(p.pts[i - 1]), b = M(p.pts[i]), L = hyp(b[0] - a[0], b[1] - a[1]), ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L;
+      if (L >= 0.3 && Math.min(Math.abs(ux), Math.abs(uz)) > 0.12) ob.push({ a, b, L, ux, uz });
+    }
+    for (const s of ob) for (const t of ob) {
+      if (s === t || Math.abs(s.ux * t.uz - s.uz * t.ux) > 0.03) continue;
+      const dx = t.a[0] - s.a[0], dz = t.a[1] - s.a[1], perp = Math.abs(dx * s.uz - dz * s.ux), al = dx * s.ux + dz * s.uz;
+      if (perp < 0.04 || perp > 0.45 || Math.abs(al) > s.L * 1.2) continue;
+      const same = s.ux * t.ux + s.uz * t.uz > 0, q = [s.a, s.b, same ? t.b : t.a, same ? t.a : t.b], path = new Path2D(); q.forEach((p, i) => { const c = toCell(p); i ? path.lineTo(...c) : path.moveTo(...c); }); path.closePath(); g.fill(path);
+    }
+  }
   const img = g.getImageData(0, 0, W, H).data;
   let wall = new Uint8Array(W * H);
   for (let i = 0; i < W * H; i++) wall[i] = img[i * 4 + 3] > 90 ? 1 : 0;
@@ -186,7 +188,7 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
 
   // 5) kapı ve pencere boşlukları
   const opening = new Uint8Array(W * H);     // 1 kapı, 2 pencere
-  const openings = findOpenings({ page, kindOf, M, wall, W, H, ox, oz, opening, warnings });
+  const openings = findOpenings({ page, hasDoorLayer: hasLayer('door'), kindOf, M, wall, W, H, ox, oz, opening, warnings });
 
   // etiketler (K2 90/210, P9 + 200 150)
   const tagTexts = page.texts.filter(t => kindOf(t.layer) === 'tag' || /^[KP]\d*\s*\d*\s*\/?/.test(t.s) && /^[KP]\d/i.test(t.s));
@@ -234,14 +236,29 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
   }
 
   // 6) merdiven: 1..n basamak numaraları
-  const stair = findStair({ page, kindOf, textCenter, wall, opening, W, H, cellOf, ox, oz });
+  const stairNums = page.texts.filter(t => /^\d{1,2}$/.test(t.s) && !['dim', 'tag', 'frame', 'room', 'material'].includes(kindOf(t.layer))).map(t => ({ v: +t.s, p: textCenter(t) }));
+  const segsOf = kinds => page.paths.filter(p => !p.fill && kinds.includes(kindOf(p.layer))).flatMap(p => p.pts.slice(1).map((q, i) => {
+    const a = M(p.pts[i]), b = M(q), L = hyp(b[0] - a[0], b[1] - a[1]); return { a, b, L, ux: (b[0] - a[0]) / (L || 1), uz: (b[1] - a[1]) / (L || 1) };
+  }));
+  // merdivenin üstünden geçen "geçiş" bandı kapı boşluğu değildir (karşılıklı iki duvar ucunun arası): kaldırılır
+  if (page.mPerUnit || page.layerless) {
+    const treads = segsOf(['stair']).filter(s => s.L > 0.5);
+    for (let k = openings.length - 1; k >= 0; k--) {
+      const o = openings[k]; if (o.kind !== 'pass') continue;
+      const inside = s => { for (let t = 0.1; t <= 0.9; t += 0.1) { const x = s.a[0] + (s.b[0] - s.a[0]) * t, z = s.a[1] + (s.b[1] - s.a[1]) * t; if (x > o.x0 && x < o.x1 && z > o.z0 && z < o.z1) return true; } return false; };
+      if (treads.filter(inside).length < 2) continue;
+      for (let y = o.gap.y0; y <= o.gap.y1; y++) for (let x = o.gap.x0; x <= o.gap.x1; x++) if (opening[y * W + x] === 3) opening[y * W + x] = 0;
+      openings.splice(k, 1);
+    }
+  }
+  const stair = findStair({ nums: stairNums, lines: segsOf(['stair', 'other', 'none']), stairLines: segsOf(['stair']), wall, opening, W, H, ox, oz, RES });
   const stairMask = new Int16Array(W * H).fill(-1);
   if (stair) for (const [i, k] of stair.cells) stairMask[i] = k;
 
   // 7) odalar
   const barrier = i => wall[i] || opening[i] || stairMask[i] >= 0;
   const roomTexts = page.texts.filter(t => kindOf(t.layer) === 'room');
-  const areaRe = /(?:A\s*[:=]?\s*)?(\d+[.,]\d+)\s*m(?:²|2)/i;
+  const areaRe = page.mPerUnit ? /(?:A\s*[:=]?\s*)?(\d+(?:[.,]\d+)?)\s*(?:m\s*(?:²|2)|[кk]\s*[вb])/iu : /(?:A\s*[:=]?\s*)?(\d+[.,]\d+)\s*m(?:²|2)/i;
   const areaTexts = roomTexts.filter(t => areaRe.test(t.s)).map(t => ({ v: parseFloat(t.s.match(areaRe)[1].replace(',', '.')), p: textCenter(t), used: false }));
   const nameTexts = roomTexts.filter(t => !areaRe.test(t.s) && !/^N-?\d+$/i.test(t.s) && !/^\d+$/.test(t.s) && t.s.length > 1);
   const matTexts = page.texts.filter(t => /d[öo][şs]eme\s*:/iu.test(t.s)).map(t => ({ m: t.s.split(':')[1].trim().toLowerCase(), p: textCenter(t) }));
@@ -266,12 +283,36 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
   }
   // kapısız geçişler (pass) önce engel sayılmaz: odanın etiketsiz uzantıları (merdiven önü, giriş nişi) odaya katılır.
   // Bölge başka bir odanın etiketine ulaşırsa geçişler engel olarak yeniden denenir.
+  // Arada duvar olmayan odalar (açık mutfak, yemek ve oturma bölümü): ortak alan, yazılı büyüklükleri gözetilerek en yakın etikete paylaştırılır
+  const shareOpenPlan = () => {
+    for (const room of rooms) {
+      if (room.cells || room.seedCell < 0 || roomId[room.seedCell] >= 0) continue;
+      const f = flood(W, H, [room.seedCell], i => hard(i) || roomId[i] >= 0), group = rooms.filter(r => !r.cells && r.seedCell >= 0 && f.seen[r.seedCell]);
+      if (f.border || group.length < 2) continue;
+      const rate = group.map(r => Math.sqrt(r.labelArea ?? 10)), want = group.map(r => r.labelArea ?? 10), sumW = want.reduce((x, y) => x + y, 0);
+      let owner = null, bestErr = Infinity;
+      for (let it = 0; it < 14; it++) {                                // yayılma hızı, pay yazılı alana yaklaşana dek ayarlanır
+        const own = new Int16Array(W * H).fill(-1), cost = group.map(() => 0), front = group.map(r => [r.seedCell]), got = group.map(() => 1);
+        group.forEach((r, k) => (own[r.seedCell] = k));
+        for (;;) {
+          let k = -1; for (let j = 0; j < group.length; j++) if (front[j].length && (k < 0 || cost[j] < cost[k])) k = j;
+          if (k < 0) break; cost[k] += 1 / rate[k]; const nx = [];
+          for (const i of front[k]) for (const v of [i - 1, i + 1, i - W, i + W]) if (f.seen[v] && own[v] < 0) { own[v] = k; nx.push(v); }
+          got[k] += nx.length; front[k] = nx;
+        }
+        const err = Math.max(...group.map((r, k) => Math.abs(Math.log((got[k] / f.cells.length) / (want[k] / sumW))))); if (err < bestErr) { bestErr = err; owner = own; }
+        group.forEach((r, k) => (rate[k] *= ((want[k] / sumW) / (got[k] / f.cells.length)) ** 0.9));
+      }
+      group.forEach((r, k) => (r.shared = f.cells.filter(i => owner[i] === k)));
+    }
+  };
   const hard = i => wall[i] || opening[i] === 1 || opening[i] === 2 || stairMask[i] >= 0;
+  if (page.mPerUnit) shareOpenPlan();
   for (const room of rooms) {
     const { seedCell } = room, area = room.labelArea != null ? { v: room.labelArea } : null;
     const limit = Math.round(((area ? area.v * 3 + 6 : 120)) / (RES * RES));
-    let f = null;
-    if (seedCell >= 0) {
+    let f = room.shared ? { cells: room.shared } : null;
+    if (!f && seedCell >= 0) {
       const f0 = flood(W, H, [seedCell], i => hard(i) || roomId[i] >= 0, limit);
       const others = rooms.some(r => r !== room && r.seedCell >= 0 && f0.seen[r.seedCell]);
       f = (!others && !f0.border && !f0.overflow) ? f0 : flood(W, H, [seedCell], i => barrier(i) || roomId[i] >= 0, limit);
@@ -300,13 +341,20 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
     room.check = room.leaked ? 'leaked' : room.labelArea == null ? 'nolabel' : (Math.abs(room.area - room.labelArea) / room.labelArea <= 0.08 ? 'ok' : 'mismatch');
   }
   if (!rooms.length) warnings.push('Oda adı yazısı bulunamadı; odalar ayrılamadı.');
+  // terasa açılan, parapeti yazılmamış doğrama balkon kapısıdır (öbür pencerelerde "pr" yazılıysa)
+  const sills = page.texts.filter(t => /^\s*pr\s*[.:]?\s*\d{2,3}/i.test(t.s)).map(textCenter);
+  if (page.mPerUnit && sills.length >= 2) for (const o of openings) {
+    if (o.kind !== 'window' || o.width < 0.7 || sills.some(p => hyp(o.cx - p[0], o.cz - p[1]) < 1.8)) continue;
+    const d = o.thick / 2 + 0.35, side = [-1, 1].map(s => { const i = cellOf(o.axis === 'x' ? [o.cx, o.cz + s * d] : [o.cx + s * d, o.cz]); return i >= 0 ? rooms[roomId[i]] : null; });
+    if (side.some(r => r && /teras|balkon|veranda/iu.test(r.name))) { o.sill = 0; o.height = DEFAULTS.clearHeight - 0.4; o.walkable = true; }
+  }
   // kapısı çizilmemiş odalar (etüt planlarında sık görülür): turda içine yalnızca oda düğmesiyle girilebilir
   const walkOpen = new Uint8Array(W * H);
   for (const o of openings) if (o.kind === 'door' || o.kind === 'pass' || (o.kind === 'window' && o.sill === 0))
     for (let y = o.gap.y0; y <= o.gap.y1; y++) for (let x = o.gap.x0; x <= o.gap.x1; x++) walkOpen[y * W + x] = 1;
   for (const r of rooms) {
     if (!r.cells) continue;
-    let touches = false;
+    let touches = !!r.shared;
     for (const i of r.cells) if (walkOpen[i - 1] || walkOpen[i + 1] || walkOpen[i - W] || walkOpen[i + W]) { touches = true; break; }
     // aynı bölgeye bağlı başka oda varsa (kapısız geçişle) yine ulaşılabilir sayılır
     if (!touches) { r.noDoor = true; warnings.push(`“${r.name}” odasının planda kapısı çizilmemiş. 3D'de kapalı oda olarak kurulur; tur düğmesiyle içine girilebilir.`); }
@@ -318,14 +366,21 @@ export function analyzeFloor(page, { fileName = '' } = {}) {
   for (let y = 0; y < H; y++) borderSeeds.push(y * W, y * W + W - 1);
   const out = flood(W, H, borderSeeds, i => wall[i] || opening[i]);
   const outside = out.seen;   // 1 = bina dışı
+  if (page.mPerUnit) for (const r of rooms) if (r.cells) for (const i of r.cells) outside[i] = 0;      // duvarsız teras da binanın parçasıdır
+  // "pr: 93 cm" yazısı pencerenin parapet yüksekliğidir
+  for (const t of page.texts) {
+    const m = t.s.match(/^\s*pr\s*[.:]?\s*(\d{2,3})\s*(?:cm)?\s*$/i); if (!m) continue;
+    const p = textCenter(t); let best = null, bd = 1.8; for (const o of openings) if (o.kind === 'window') { const d = hyp(o.cx - p[0], o.cz - p[1]); if (d < bd) { bd = d; best = o; } }
+    if (best) { const top = Math.min(DEFAULTS.clearHeight - 0.1, Math.max(2.3, +m[1] / 100 + 0.5)); best.sill = Math.min(+m[1] / 100, top - 0.4); best.height = top - best.sill; best.walkable = false; }
+  }
 
   // başlık
-  const titleText = page.texts.filter(t => kindOf(t.layer) === 'frame').map(t => t.s).join(' | ');
+  const titleText = page.title ?? page.texts.filter(t => kindOf(t.layer) === 'frame').map(t => t.s).join(' | ');
 
   return {
     fileName, title: titleText, res: RES, W, H, ox, oz, wall, opening, openings, outside, roomId, rooms, stair, stairMask,
     scale: { mPerPt, ...sc, ratio: Math.round(mPerPt / (0.0254 / 72)) },
-    rotationQuarter: q, layers: kinds, wallBB, warnings, rejected: openings.rejected,
+    unit: page.unit, kot: page.kot, rotationQuarter: q, layers: kinds, wallBB, warnings, rejected: openings.rejected,
     tags: tagTexts.map(t => ({ s: t.s, p: textCenter(t) })),
     furniture: page.paths.filter(p => kindOf(p.layer) === 'furniture').map(p => ({ pts: p.pts.map(M), closed: p.closed, curve: p.curve, fill: p.fill, group: p.group })),
     furnitureTexts: page.texts.filter(t => kindOf(t.layer) === 'material' && !/:/.test(t.s) && !/^N-?\d+$/i.test(t.s)).map(t => ({ s: t.s, p: textCenter(t) })),
@@ -379,10 +434,12 @@ function morphClose(m, W, H) {
 /* ───────── boşluk bulma ───────── */
 // Önce duvardaki tüm boşlukları bul, sonra her boşluğu çevresindeki kapı/pencere çizgilerine göre sınıflandır:
 // kapı kanadı varsa kapı, pencere çizgisi varsa pencere, hiçbiri yoksa kapısız geçiş.
-function findOpenings({ page, kindOf, M, wall, W, H, ox, oz, opening, warnings }) {
+function findOpenings({ page, exact = !!(page.mPerUnit || page.layerless), hasDoorLayer, kindOf, M, wall, W, H, ox, oz, opening, warnings }) {
   const segs = [];
   for (const p of page.paths) {
-    const k = kindOf(p.layer); if (k !== 'door' && k !== 'window') continue;
+    // katmansız planda yayı tanınmamış kapının kanadı ve kasası sıradan çizgidir ('line')
+    let k = kindOf(p.layer); if (page.layerless && k === 'furniture' && !p.fill && !p.curve) k = 'line';
+    if (k !== 'door' && k !== 'window' && k !== 'line') continue;
     const pts = p.pts.map(M);
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], c = pts[i];
@@ -390,7 +447,10 @@ function findOpenings({ page, kindOf, M, wall, W, H, ox, oz, opening, warnings }
     }
   }
   const inBox = (s, b) => s.x1 >= b.x0 && s.x0 <= b.x1 && s.z1 >= b.z0 && s.z0 <= b.z1;
-  const gaps = findGaps(wall, W, H);
+  // DWG'de duvar mm'sine kadar bellidir: 7 cm'den ince bantlar eğik duvarların basamaklanmasıdır, atılır.
+  // Kesişen iki banttan içinde doğrama çizgisi yoğun olan gerçek boşluktur (öbürü iki kolon arasındaki açıklıktır).
+  const evidence = g => { const b = { x0: ox + g.x0 * RES - 0.06, x1: ox + (g.x1 + 1) * RES + 0.06, z0: oz + g.y0 * RES - 0.06, z1: oz + (g.y1 + 1) * RES + 0.06 }; let n = 0; for (const s of segs) if (s.x0 >= b.x0 && s.x1 <= b.x1 && s.z0 >= b.z0 && s.z1 <= b.z1) n++; return n / ((g.x1 - g.x0 + 1) * (g.y1 - g.y0 + 1)); };
+  const gaps = exact ? findGaps(wall, W, H, { minThick: 3, evidence }) : findGaps(wall, W, H);
   const out = [], rejected = [];
   out.rejected = rejected;
   for (const gap of gaps) {
@@ -408,24 +468,41 @@ function findOpenings({ page, kindOf, M, wall, W, H, ox, oz, opening, warnings }
     const perpOf = p => (gap.axis === 'x' ? p[1] : p[0]) - wc;
     const alongOf = p => (gap.axis === 'x' ? p[0] : p[1]);
     const lo = gap.axis === 'x' ? x0 : z0, hi = gap.axis === 'x' ? x1 : z1;
-    let leaf = null, bl = 0, doorHits = 0, winHits = 0;
+    let leaf = null, bl = 0, doorHits = 0, winHits = 0, tip = null;
     for (const s of segs) {
       if (!inBox(s, swingBox)) continue;
       if (s.k === 'door') doorHits++;
       if (s.k === 'window' && inBox(s, tight)) winHits++;
-      if (s.k !== 'door' || s.L < w * 0.75 || s.L > w * 1.2) continue;
+      // kapı ve pencere aynı "doğrama" katmanındaysa: duvardan odaya doğru uzanan çizgi (kanat ya da açılış üçgeni) kapıdır
+      if (!hasDoorLayer && s.k !== 'line' && w < 2.3 && s.L > w * 0.6 && s.L < w * 1.5) {
+        const [h, f] = Math.abs(perpOf(s.a)) < Math.abs(perpOf(s.c)) ? [s.a, s.c] : [s.c, s.a], out = Math.abs(perpOf(f)) - o.thick / 2, ha = alongOf(h);
+        if (out > w * 0.38 && out < w * 1.2 && Math.abs(perpOf(h)) < o.thick / 2 + 0.15 && ha > lo - 0.15 && ha < hi + 0.15 && (!tip || out > tip.out)) tip = { h, f, out };
+      }
+      if ((s.k === 'line' ? w > 1.4 : s.k !== 'door' && (hasDoorLayer || w > 1.4)) || s.L < w * 0.75 || s.L > w * 1.2) continue;
       if (Math.abs((s.c[0] - s.a[0]) / s.L * along[0] + (s.c[1] - s.a[1]) / s.L * along[1]) > 0.2) continue;   // duvara dik olmalı
       const [h, f] = Math.abs(perpOf(s.a)) < Math.abs(perpOf(s.c)) ? [s.a, s.c] : [s.c, s.a];
       if (Math.abs(perpOf(h)) > o.thick / 2 + 0.12) continue;         // menteşe duvarın yanında olmalı
       const ha = alongOf(h);
       if (ha < lo - 0.12 || ha > hi + 0.12) continue;
+      if (s.k === 'line' && Math.min(Math.abs(ha - lo), Math.abs(ha - hi)) > 0.15) continue;
       if (s.L > bl) { bl = s.L; leaf = { h, f }; }
     }
+    leaf ??= tip;
+    // gerçek pencerede boşluk boyunca uzanan, birbirine yakın en az iki cam/kasa çizgisi vardır (kiriş izi tek çizgidir)
+    const glazed = () => {
+      const rows = [];
+      for (const s of segs) {
+        if (s.k !== 'window' || !inBox(s, tight)) continue; const p = perpOf(s.a), q = perpOf(s.c); if (Math.abs(p - q) > 0.02 || Math.abs(p) > o.thick / 2) continue;
+        const u0 = Math.max(lo, Math.min(alongOf(s.a), alongOf(s.c))), u1 = Math.min(hi, Math.max(alongOf(s.a), alongOf(s.c))); if (u1 - u0 < 0.03) continue;
+        let r = rows.find(r => Math.abs(r.p - p) < 0.008); if (!r) rows.push(r = { p, len: 0 }); r.len += u1 - u0;
+      }
+      const full = rows.filter(r => r.len > w * 0.5); return full.some(r => full.some(t => t !== r && Math.abs(t.p - r.p) < 0.16));
+    };
     if (leaf) {
       o.kind = 'door';
       o.hinge = alongOf(leaf.h);                        // duvar boyunca menteşe konumu
       o.swing = Math.sign(perpOf(leaf.f)) || 1;         // kanadın açıldığı taraf
-    } else if (winHits) o.kind = 'window';
+    } else if (exact ? glazed() : winHits) o.kind = 'window';
     else o.kind = 'pass';
     for (let y = gap.y0; y <= gap.y1; y++) for (let x = gap.x0; x <= gap.x1; x++) opening[y * W + x] = o.kind === 'door' ? 1 : o.kind === 'window' ? 2 : 3;
     out.push(o);
@@ -434,7 +511,7 @@ function findOpenings({ page, kindOf, M, wall, W, H, ox, oz, opening, warnings }
   return out;
 }
 // tüm duvar boşlukları: iki duvar ucu arasında, duvar kalınlığında, 30 cm–3.2 m genişlikte bantlar
-function findGaps(wall, W, H) {
+function findGaps(wall, W, H, { minThick = 0, evidence = null } = {}) {
   const maxRun = Math.round(3.2 / RES), minRun = Math.round(0.3 / RES), maxThick = Math.round(0.62 / RES);
   const found = [];
   for (const axis of ['x', 'z']) {
@@ -467,7 +544,7 @@ function findGaps(wall, W, H) {
     const endWall = (r, u, dir) => at(r, u) || at(r, u + dir);
     const evalBand = b => {
       const thick = b.r1 - b.r0 + 1;
-      if (thick > maxThick) return null;
+      if (thick > maxThick || thick < minThick) return null;
       // bandın iki ucunda duvar ucu bulunmalı: uçlardaki duvar kalınlık boyunca sürmeli
       let solid = 0;
       for (let r = b.r0; r <= b.r1; r++) if (endWall(r, b.a - 1, -1) && endWall(r, b.b + 1, 1)) solid++;
@@ -499,58 +576,15 @@ function findGaps(wall, W, H) {
   }
   // kesişen x ve z bantlarından küçüğünü at (köşe artıkları)
   return found.filter(g => !found.some(h => h !== g && h.axis !== g.axis && h.x0 <= g.x1 && h.x1 >= g.x0 && h.y0 <= g.y1 && h.y1 >= g.y0 &&
-    (h.x1 - h.x0 + 1) * (h.y1 - h.y0 + 1) > (g.x1 - g.x0 + 1) * (g.y1 - g.y0 + 1)));
+    (evidence && evidence(h) !== evidence(g) ? evidence(h) > evidence(g) : (h.x1 - h.x0 + 1) * (h.y1 - h.y0 + 1) > (g.x1 - g.x0 + 1) * (g.y1 - g.y0 + 1))));
 }
-/* ───────── merdiven ───────── */
-function findStair({ page, kindOf, textCenter, wall, opening, W, H, cellOf, ox, oz }) {
-  const nums = page.texts.filter(t => /^\d{1,2}$/.test(t.s) && !['dim', 'tag', 'frame', 'room', 'material'].includes(kindOf(t.layer)))
-    .map(t => ({ v: +t.s, p: textCenter(t) }));
-  let bestChain = null;
-  for (const s of nums.filter(n => n.v === 1)) {
-    const chain = [s];
-    for (;;) {
-      const cur = chain[chain.length - 1];
-      let nx = null, bd = 0.9;
-      for (const n of nums) if (n.v === cur.v + 1) { const d = hyp(n.p[0] - cur.p[0], n.p[1] - cur.p[1]); if (d < bd) { bd = d; nx = n; } }
-      if (!nx) break; chain.push(nx);
-    }
-    if (chain.length >= 5 && (!bestChain || chain.length > bestChain.length)) bestChain = chain;
-  }
-  if (!bestChain) return null;
-  const n = bestChain.length, half = 0.62;
-  const pts = bestChain.map(c => c.p);
-  // ilk ve son basamak numarasının ötesine yalnızca yarım basamak (≈15 cm) taşmaya izin ver
-  const CAP = 0.15;
-  const distToChain = (x, z) => {
-    let d = Infinity;
-    for (let i = 1; i < pts.length; i++) {
-      const [ax, az] = pts[i - 1], [bx, bz] = pts[i], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1e-9, L = Math.sqrt(L2);
-      const raw = ((x - ax) * dx + (z - az) * dz) / L2;
-      if (i === 1 && raw < 0 && -raw * L > CAP) continue;
-      if (i === pts.length - 1 && raw > 1 && (raw - 1) * L > CAP) continue;
-      const t = Math.max(0, Math.min(1, raw));
-      d = Math.min(d, hyp(x - ax - t * dx, z - az - t * dz));
-    }
-    return d;
-  };
-  const within = i => { const x = ox + (i % W + 0.5) * RES, z = oz + (((i / W) | 0) + 0.5) * RES; return distToChain(x, z) <= half; };
-  const seeds = pts.map(cellOf).filter(i => i >= 0);
-  const f = flood(W, H, seeds, i => wall[i] || opening[i], Infinity, within);
-  const cells = [];
-  for (const i of f.cells) {
-    const x = ox + (i % W + 0.5) * RES, z = oz + (((i / W) | 0) + 0.5) * RES;
-    let k = 0, bd = Infinity;
-    for (let j = 0; j < n; j++) { const d = hyp(pts[j][0] - x, pts[j][1] - z); if (d < bd) { bd = d; k = j; } }
-    cells.push([i, k + 1]);       // 1..n basamak
-  }
-  return { n, digits: pts, cells };
-}
-
 /* ───────── katları birleştir ───────── */
 export function floorOrderFromTitle(title, fileName) {
   const s = (title + ' ' + fileName).toLocaleUpperCase('tr');
   if (/BODRUM/.test(s)) return -1;
-  if (/ZEM[İI]N/.test(s)) return 0;
+  if (/ZEM[İI]N|G[İI]R[İI][ŞS] KAT/.test(s)) return 0;
+  const nth = ['B[İI]R[İI]NC[İI]', '[İI]K[İI]NC[İI]', '[ÜU][ÇC][ÜU]NC[ÜU]', 'D[ÖO]RD[ÜU]NC[ÜU]', 'BE[ŞS][İI]NC[İI]'].findIndex(n => new RegExp(n + '\\s*(NORMAL\\s*)?KAT').test(s)); if (nth >= 0) return nth + 1;
+  const et = s.match(/(\d+)\s*ЕТАЖ/); if (et) return +et[1] - 1;
   const m = s.match(/(\d+)\s*\.?\s*(NORMAL|KAT)/); if (m) return +m[1];
   if (/NORMAL/.test(s)) return 1;
   if (/[ÇC]ATI/.test(s)) return 50;
@@ -566,10 +600,10 @@ export function assemble(floors, { floorHeight = DEFAULTS.floorHeight } = {}) {
   const base = footprintBB(floors[0]);
   floors.forEach((f, i) => {
     const bb = footprintBB(f);
-    f.shift = [-bb.x0, -bb.z0];
+    f.shift = i ? alignTo(floors[i - 1], f, bb) : [-bb.x0, -bb.z0];
     f.elevation = i * floorHeight;
     f.level = i;
-    f.footprintBB = { x0: 0, z0: 0, x1: bb.x1 - bb.x0, z1: bb.z1 - bb.z0 };
+    f.footprintBB = { x0: bb.x0 + f.shift[0], z0: bb.z0 + f.shift[1], x1: bb.x1 + f.shift[0], z1: bb.z1 + f.shift[1] };
   });
   // merdiven uyumu kontrolü
   const warnings = [];
@@ -582,5 +616,16 @@ export function assemble(floors, { floorHeight = DEFAULTS.floorHeight } = {}) {
     }
   }
   return { floors, floorHeight, clearHeight: DEFAULTS.clearHeight, warnings };
+}
+// Üst katı alt kata oturt: önce bina köşeleri, sonra (kat izleri farklıysa: çıkma, teras) duvarların en çok örtüştüğü yer
+function alignTo(low, f, bb) {
+  const lb = footprintBB(low), base = [lb.x0 + low.shift[0] - bb.x0, lb.z0 + low.shift[1] - bb.z0];
+  const lw = i => i >= 0 && low.wall[i], pts = [], step = 3;
+  for (let y = 0; y < f.H; y += step) for (let x = 0; x < f.W; x += step) if (f.wall[y * f.W + x]) pts.push([f.ox + (x + 0.5) * RES, f.oz + (y + 0.5) * RES]);
+  const score = (sx, sz) => { let n = 0; for (const [x, z] of pts) { const cx = Math.floor((x + sx - low.shift[0] - low.ox) / RES), cz = Math.floor((z + sz - low.shift[1] - low.oz) / RES); if (cx >= 0 && cz >= 0 && cx < low.W && cz < low.H && lw(cz * low.W + cx)) n++; } return n; };
+  const s0 = score(...base); let best = [s0, base];
+  for (let dx = -4; dx <= 4.001; dx += 0.1) for (let dz = -4; dz <= 4.001; dz += 0.1) { const s = score(base[0] + dx, base[1] + dz); if (s > best[0]) best = [s, [base[0] + dx, base[1] + dz]]; }
+  const c = best[1]; for (let dx = -0.1; dx <= 0.101; dx += RES) for (let dz = -0.1; dz <= 0.101; dz += RES) { const s = score(c[0] + dx, c[1] + dz); if (s > best[0]) best = [s, [c[0] + dx, c[1] + dz]]; }
+  return best[0] > s0 * 1.15 ? best[1] : base;            // belirgin biçimde daha iyi değilse köşe hizası korunur
 }
 const centroid = pts => [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];

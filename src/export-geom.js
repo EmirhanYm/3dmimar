@@ -104,7 +104,7 @@ export function exportHouse(house, model) {
       r: rect(o.x0 + f.shift[0], o.x1 + f.shift[0], o.z0 + f.shift[1], o.z1 + f.shift[1])
     }));
     const steps = [];
-    if (f.stair) for (let k = 1; k <= f.stair.n; k++) {
+    if (f.stair && L.climbs) for (let k = 1; k <= f.stair.digits.length; k++) {
       const mk = new Uint8Array(W * Hh); for (let i = 0; i < W * Hh; i++) mk[i] = f.stairMask[i] === k ? 1 : 0;
       steps.push({ k, reg: smooth(regs(mk)) });
     }

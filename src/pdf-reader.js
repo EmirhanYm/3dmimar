@@ -16,7 +16,10 @@ const mul = (m1, m2) => [
   m1[4] * m2[0] + m1[5] * m2[2] + m2[4], m1[4] * m2[1] + m1[5] * m2[3] + m2[5]
 ];
 const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const hyp = Math.hypot;
 const scaleOf = m => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+
+const hex = a => typeof a[0] === 'string' ? a[0] : '#' + [a[0], a[1], a[2]].map(v => (v & 255).toString(16).padStart(2, '0')).join('');
 
 function bezier(p0, p1, p2, p3, n = 8) {
   const out = [];
@@ -33,9 +36,9 @@ function bezier(p0, p1, p2, p3, n = 8) {
 /**
  * @param {ArrayBuffer|Uint8Array|string} src
  * @returns {Promise<{pages: Array<{width,height,layers:string[],paths:Array,texts:Array}>}>}
- * paths: {pts:[[x,y]..], closed, curve, layer, lw, fill, group}
+ * paths: {pts:[[x,y]..], closed, curve, layer, lw, fill, color, stroke, pattern, group}
  *   group: aynı boyama komutuna ait alt yolların ortak numarası (delikli dolgular için)
- * texts: {s, x, y, size, rot, layer}
+ * texts: {s, x, y, size, rot, layer, adv}   adv: yazının okuma yönündeki boyu
  */
 export async function readPdf(src) {
   const doc = await pdfjs.getDocument(typeof src === 'string' ? src : { data: src }).promise;
@@ -51,7 +54,7 @@ async function readPage(page, layerName) {
   const vp = page.getViewport({ scale: 1 });
   const ol = await page.getOperatorList();
   const paths = [], texts = [], layersSeen = new Set();
-  let ctm = [1, 0, 0, 1, 0, 0], lw = 1;
+  let ctm = [1, 0, 0, 1, 0, 0], lw = 1, color = '#000000', stroke = '#000000', pattern = false;
   const stack = [], formStack = [], mcStack = [];
   let pending = null;           // boyanmayı bekleyen yol
   let groupNo = 0;
@@ -62,12 +65,16 @@ async function readPage(page, layerName) {
   for (let i = 0; i < fn.length; i++) {
     const op = fn[i], a = args[i];
     switch (op) {
-      case OPS.save: stack.push([ctm, lw]); break;
-      case OPS.restore: if (stack.length) [ctm, lw] = stack.pop(); break;
+      case OPS.save: stack.push([ctm, lw, color, stroke, pattern]); break;
+      case OPS.restore: if (stack.length) [ctm, lw, color, stroke, pattern] = stack.pop(); break;
       case OPS.transform: ctm = mul(a, ctm); break;
       case OPS.paintFormXObjectBegin: formStack.push(ctm); if (a?.[0]) ctm = mul(a[0], ctm); break;
       case OPS.paintFormXObjectEnd: if (formStack.length) ctm = formStack.pop(); break;
       case OPS.setLineWidth: lw = a[0]; break;
+      case OPS.setGState: for (const [k, v] of a[0] || []) if (k === 'LW') lw = v; break;
+      case OPS.setFillRGBColor: color = hex(a); pattern = false; break;
+      case OPS.setStrokeRGBColor: stroke = hex(a); break;
+      case OPS.setFillColorN: pattern = a[0] === 'TilingPattern'; break;
       case OPS.beginMarkedContentProps: {
         const props = a[1];
         const name = a[0] === 'OC' && props && props.id ? layerName(props.id) : null;
@@ -115,13 +122,14 @@ async function readPage(page, layerName) {
         if (!s.trim()) break;
         const m = mul(tm, ctm);
         const [x, y] = apply(m, 0, 0);
-        texts.push({ s: s.trim(), x, y, size: fontSize * scaleOf(m), rot: Math.atan2(m[1], m[0]), layer: layer() });
+        const adv = (glyphs || []).reduce((w, g) => w + (g && typeof g === 'object' ? (g.width || 0) : typeof g === 'number' ? -g : 0), 0) / 1000 * fontSize * hyp(m[0], m[1]);
+        texts.push({ s: s.trim(), adv, x, y, size: fontSize * scaleOf(m), rot: Math.atan2(m[1], m[0]), layer: layer() });
         break;
       }
       default:
         if (PAINT.has(op) && pending) {
           const L = layer(), group = ++groupNo;
-          for (const sp of pending) if (sp.pts.length >= 2) paths.push({ ...sp, layer: L, lw: lw * scaleOf(ctm), fill: FILLS.has(op), group });
+          for (const sp of pending) if (sp.pts.length >= 2) paths.push({ ...sp, layer: L, lw: lw * scaleOf(ctm), fill: FILLS.has(op), color, stroke, pattern, group });
           pending = null;
         }
     }
