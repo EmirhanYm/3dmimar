@@ -40,15 +40,15 @@ export function drawGround(feats, box, size, metre, town) {
   return c;
 }
 
-/** Sokak adları: eve en yakın noktasıyla, her ad bir kez. */
+/** Sokak adları: eve yakın ama evin üstünü kapatmayan (30 m kadar) bir noktasıyla, her ad bir kez. */
 export function streetNames(feats, X0, Y0, metre, max = 12, reach = 260) {
   const best = new Map();
   for (const f of feats) if (f.layer === 'transportation_name' && f.type === 2) {
     const n = f.p['name:tr'] || f.p.name; if (!n) continue;
     for (const r of f.geom) for (let i = 1; i < r.length; i++) for (const t of [0.25, 0.75]) {
       const X = r[i - 1][0] + (r[i][0] - r[i - 1][0]) * t, Y = r[i - 1][1] + (r[i][1] - r[i - 1][1]) * t, d = Math.hypot(X - X0, Y - Y0) * metre;
-      if (d < reach && (!best.has(n) || d < best.get(n).d)) best.set(n, { n, X, Y, d });
+      const far = Math.abs(d - 30); if (d < reach && (!best.has(n) || far < best.get(n).far)) best.set(n, { n, X, Y, far });
     }
   }
-  return [...best.values()].sort((a, b) => a.d - b.d).slice(0, max);
+  return [...best.values()].sort((a, b) => a.far - b.far).slice(0, max);
 }

@@ -105,7 +105,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.025; sun.shadow.radius = 3;
   const TARGET = new THREE.Vector3(bb.cx, 1.5, bb.cz);
   sun.target.position.copy(TARGET); scene.add(sun, sun.target);
-  // gerçek arsada komşuların gölgesi de eve düşer: güneş uzaktan bakar; gölge alanı bakılan yere göre genişler
+  // gerçek arsada bahçedeki ağaçların gölgesi de eve düşer: güneş uzaktan bakar; gölge alanı bakılan yere göre genişler
   const site = model.site || null, SUN_FAR = site ? 420 : 50;
   if (site) { sun.shadow.camera.near = 20; sun.shadow.camera.far = 800; sun.shadow.bias = -0.00006; }
   let shadowSpan = span;
@@ -266,10 +266,10 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const b = document.createElement('button'); b.textContent = s.n; b.onclick = () => { teleport(s); setTimeout(lockLook, 260); }; $('v-rooms').appendChild(b);
   }
   const firstSpot = spots.find(s => !s.sep);
-  // arsada: çatı kapalı, ev gerçek çevresiyle birlikte kuş bakışı
+  // arsada: çatı kapalı, ev gerçek çevresiyle birlikte kuş bakışı. Uydu fotoğrafı tepeden çekilir: alçaktan bakınca uzayıp bulanıklaşır
   function showSite() {
     arsa = true; roofOn = true; shown = N - 1; setMode('maket');
-    Object.assign(orbit, { r: Math.max(42, span * 3), phi: 1.02, auto: true, vT: 0, vP: 0 }); orbit.target.copy(TARGET);
+    Object.assign(orbit, { r: Math.max(70, span * 4.8) * (innerWidth > innerHeight ? 1.25 : 1), phi: 0.72, auto: true, vT: 0, vP: 0 }); orbit.target.copy(TARGET);
   }
   $('bArsa').onclick = showSite;
   $('v-date').value = date; $('v-date').onchange = e => { if (e.target.value) { date = e.target.value; dayRange(); } };
@@ -311,7 +311,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   }
 
   // tıkla-yürü imleci
-  let around = null, outdoors = false;                // gerçek çevre (uydu zemini, komşular) ve kullanıcının dışarıda olup olmadığı
+  let around = null, outdoors = false;                // gerçek çevre (uydu zemini, bahçe) ve kullanıcının dışarıda olup olmadığı
   const isOutdoors = () => { const L = house.info[0], c = L.cellAt(player.x, player.z); return player.fy < 0.5 && (c < 0 || !!L.f.outside[c]); };
   const cursor = new THREE.Mesh(new THREE.RingGeometry(0.17, 0.22, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85, depthWrite: false }));
   cursor.rotation.x = -Math.PI / 2; cursor.visible = false; scene.add(cursor);
@@ -412,7 +412,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
     if (mode === 'maket') {
       if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); orbit.r = clamp(orbit.r * pinch0 / d, 6, R_MAX); pinch0 = d; }
-      else { orbit.vT = -dx * 0.006; orbit.vP = -dy * 0.005; orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, 1.5); }
+      else { orbit.vT = -dx * 0.006; orbit.vP = -dy * 0.005; orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, arsa ? 1.2 : 1.5); }
     } else if (ptrs.size === 1) {
       // fare: tut-çek, 1 piksel = 1 piksel. Parmak: telefonun dar kenarı boyunca bir kaydırma SWIPE kadar döndürür, hızlı bırakılınca dönüş biraz sürer
       const finger = e.pointerType !== 'mouse', k = finger ? SWIPE / Math.min(innerWidth, innerHeight) : (camera.fov * Math.PI / 180) / innerHeight;
@@ -464,7 +464,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
       const p = { x: player.x + mx, z: player.z + mz, y: player.fy };
       resolve(p);
       const fy = floorAt(p.x, p.z, player.fy);
-      if (around && around.blocked(p.x, p.z) && !around.blocked(player.x, player.z)) continue;      // komşu binanın içine girilmez
+      if (around && around.blocked(p.x, p.z) && !around.blocked(player.x, player.z)) continue;      // bahçe duvarından geçilmez
       if (fy !== null) { player.x = p.x; player.z = p.z; player.fy = fy; return; }
     }
   }
@@ -516,7 +516,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   }
   function updateOrbit(dt) {
     if (orbit.auto) orbit.theta += dt * 0.1;
-    if (!ptrs.size) { orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, 1.5); const k = Math.exp(-dt * 5); orbit.vT *= k; orbit.vP *= k; }
+    if (!ptrs.size) { orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, arsa ? 1.2 : 1.5); const k = Math.exp(-dt * 5); orbit.vT *= k; orbit.vP *= k; }
     if (keys.size) {                                 // klavyeyle uçma: uzaktayken hızlı, yakındayken yavaş
       const on = (...k) => (k.some(c => keys.has(c)) ? 1 : 0), v = orbit.r * 0.55 * dt / (2 * orbit.r * Math.tan(camera.fov * Math.PI / 360) / innerHeight);
       const px = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), pz = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown');
@@ -631,10 +631,8 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     };
     (async () => {
       try {
-        around = await buildSite(house, site, studio, { light: isTouch }); if (!alive) { around.dispose(); return; }
+        around = await buildSite(house, site, studio, { light: isTouch, exposure: renderer.toneMappingExposure }); if (!alive) { around.dispose(); return; }
         house.out.add(around.group); floorMeshes.push(...around.ground); rayTargets.push(...around.ground);
-        if (!around.count) note = ' · Bu bölgede kayıtlı komşu bina yok';
-        if (around.tallest > 7 && orbit.auto && arsa) { orbit.phi = 0.62; orbit.r = Math.max(orbit.r, 40 + around.tallest * 1.6); }      // yüksek komşular evi kapatmasın: daha tepeden bak
         for (const q of around.streets) { const el = document.createElement('div'); el.className = 'label street'; el.textContent = q.n; $('v-labels').appendChild(el); labelEls.push({ el, street: true, pos: new THREE.Vector3(q.x, 0.2, q.z) }); }
         $('bZemin').style.display = ''; topRow(); refreshShadow(); await swap();       // açılışta uydu; alınamazsa harita zemini kalır
       } catch (e) { console.warn('Çevre kurulamadı:', e); if (alive) say('Harita alınamadı; ev çimenlikte gösteriliyor.'); }

@@ -13,11 +13,7 @@ export const IMAGERY = {
 };
 const VECTOR = 'https://tiles.openfreemap.org/planet';       // anahtarsız, ticari kullanıma açık (openfreemap.org)
 const SEARCH = 'https://nominatim.openstreetmap.org/search';    // yalnızca "Ara"ya basınca sorulur, yazarken sorulmaz
-// Binalar: OpenStreetMap'te çizilmemiş olanlar Microsoft'un uydu görüntüsünden çıkardığı izlerle tamamlanır, ikisini Overture Maps birleştirir (ODbL).
-// Dosya 180 GB'dır ama yalnızca gereken kareler okunur. Sürümler 60 gün sonra silindiği için güncel sürüm adı her açılışta sorulur.
-// Overture bu dosyayı kendi gezgini için sunuyor: yoğun yayında Türkiye bölümü kendi sunucumuza alınmalı.
-const RELEASES = 'https://stac.overturemaps.org/catalog.json', BUILDINGS = v => `https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/tiles/${v}/buildings.pmtiles`;
-export const OSM_CREDIT = '© OpenStreetMap katkıcıları, Overture Maps Foundation, Microsoft (ODbL) · OpenFreeMap © OpenMapTiles';
+export const OSM_CREDIT = '© OpenStreetMap katkıcıları · OpenFreeMap © OpenMapTiles';
 export const RADIUS = 500;                                  // evin çevresinde yüklenen alan: 1 km çap
 export const OSM_MAP = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
@@ -119,11 +115,11 @@ export async function loadImagery(site) {
     g.drawImage(o.canvas, p((box[0] - o.box[0]) / W), p((box[1] - o.box[1]) / W), p((box[2] - box[0]) / W), p((box[3] - box[1]) / W), 0, 0, S, S);
     g.globalCompositeOperation = 'source-over';
   }
-  // uydu fotoğrafı koyu ve serttir, sahnede bir kez daha ışık alır: ortalama parlaklığı açık bir zemine getirilir
+  // uydu fotoğrafı çoğu yerde koyu ve soluktur: ortalama parlaklığı eşitlenir, renkleri biraz canlandırılır
   const t = document.createElement('canvas'); t.width = t.height = 32; const tg = t.getContext('2d'); tg.drawImage(layers[0].canvas, 0, 0, 32, 32);
   const px = tg.getImageData(0, 0, 32, 32).data; let sum = 0; for (let i = 0; i < px.length; i += 4) sum += (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11) / 255;
   const gain = Math.min(1.35, Math.max(0.8, 0.36 / (sum / 1024)));
-  for (const l of layers) { const c = document.createElement('canvas'); c.width = c.height = l.canvas.width; const g = c.getContext('2d'); g.filter = `contrast(0.95) brightness(${gain.toFixed(2)})`; g.drawImage(l.canvas, 0, 0); l.canvas = c; }
+  for (const l of layers) { const c = document.createElement('canvas'); c.width = c.height = l.canvas.width; const g = c.getContext('2d'); g.filter = `brightness(${gain.toFixed(2)}) contrast(1.03) saturate(1.05)`; g.drawImage(l.canvas, 0, 0); l.canvas = c; }
   return layers;
 }
 
@@ -147,44 +143,8 @@ export async function loadFeatures(site, z, radius) {
   await Promise.all(jobs);
   return out;
 }
-const middle = r => r.reduce((s, q) => [s[0] + q[0] / r.length, s[1] + q[1] / r.length], [0, 0]);
-const span2 = r => { const x = r.map(p => p[0]), y = r.map(p => p[1]); return (Math.max(...x) - Math.min(...x)) * (Math.max(...y) - Math.min(...y)); };
 export const inRing = (x, z, r) => { let c = false; for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const [xi, zi] = r[i], [xj, zj] = r[j]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
 
-let archive = null;
-const openArchive = () => (archive ??= Promise.all([import('https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/+esm'), fetch(RELEASES).then(r => { if (!r.ok) throw new Error('bina servisi yanıt vermedi'); return r.json(); })])
-  .then(([{ PMTiles }, j]) => new PMTiles(BUILDINGS(j.latest))).catch(e => { archive = null; throw e; }));
-/** Overture binaları: [{ rings, h (0: bilinmiyor), base }] */
-async function overtureBuildings(f) {
-  const [file, [{ default: Pbf }, { VectorTile }]] = await Promise.all([openArchive(), tools()]), z = (await file.getHeader()).maxZoom, n = 2 ** z, r = RADIUS / f.metre, found = new Map(), jobs = [];
-  for (let x = Math.floor((f.X0 - r) * n); x <= Math.floor((f.X0 + r) * n); x++) for (let y = Math.floor((f.Y0 - r) * n); y <= Math.floor((f.Y0 + r) * n); y++) jobs.push((async () => {
-    const t = await file.getZxy(z, x, y), L = t && new VectorTile(new Pbf(new Uint8Array(t.data))).layers.building; if (!L) return;
-    for (let i = 0; i < L.length; i++) {
-      const v = L.feature(i), p = v.properties; if (v.type !== 3 || p.is_underground) continue;
-      group(v.loadGeometry()).forEach((part, k) => {
-        const rings = part.map(g => g.map(q => [(x + q.x / v.extent) / n, (y + q.y / v.extent) / n])), id = p.id + '/' + k, old = found.get(id);
-        if (!old || span2(rings[0]) > span2(old.rings[0])) found.set(id, { rings, h: +p.height || (+p.num_floors ? p.num_floors * 3 + 0.5 : 0), base: +p.min_height || 0 });      // kare kenarında kesilen binanın büyük parçası kalır
-      });
-    }
-  })());
-  await Promise.all(jobs); return [...found.values()];
-}
-/** Komşu binalar: [{ rings, h, base }]. Uydudan tamamlanmış liste alınamazsa yalnızca OpenStreetMap'tekiler. */
-export async function loadBuildings(feats, site) {
-  const f = frame(site), r = (RADIUS - 15) / f.metre, inside = b => { const c = middle(b.rings[0]); return Math.hypot(c[0] - f.X0, c[1] - f.Y0) < r; };
-  const osm = feats.filter(q => q.layer === 'building' && !q.p.hide_3d).map(({ p, geom, tile: [x, y, n] }) => ({ rings: geom, h: +p.render_height === 5 ? 0 : +p.render_height || 0, base: +p.render_min_height || 0, c: middle(geom[0]), x, y, n }))
-    .filter(b => Math.floor(b.c[0] * b.n) === b.x && Math.floor(b.c[1] * b.n) === b.y);      // kare kenarındaki bina iki karede de vardır. 5 m: servisin bilinmeyene verdiği değer
-  let out = osm;
-  try {
-    out = await overtureBuildings(f); if (out.length < osm.length / 2) out = osm;
-    else for (const b of out) if (!b.h) { const c = middle(b.rings[0]), o = osm.find(q => q.h && Math.abs(q.c[0] - c[0]) * f.metre < 60 && Math.abs(q.c[1] - c[1]) * f.metre < 60 && inRing(...c, q.rings[0])); if (o) b.h = o.h; }
-  } catch (e) { console.warn('Uydudan çıkarılmış binalar:', e); }
-  out = out.filter(inside);
-  // yükseklik çoğu binada yazmaz: çevredeki bilinenlerin ortancası, o da yoksa iki kat; çok küçük yapılar tek kat
-  const known = out.filter(b => b.h > 0).map(b => b.h).sort((a, b) => a - b), mid = known.length > 4 ? Math.min(15, Math.max(5, known[known.length >> 1])) : 6;
-  for (const b of out) if (!b.h) b.h = span2(b.rings[0]) * f.metre ** 2 < 60 ? 3 : mid;
-  return out;
-}
 const ringArea = r => r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p.x * q.y - q.x * p.y; }, 0);
 function group(rings) {                                       // vektör karede dış sınır artı, delik eksi alanlıdır
   const out = [];

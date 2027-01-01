@@ -248,23 +248,3 @@ export const grainTexture = lazy(() => tex(canvas(512, 512, g => {
   const r = rng(63); g.fillStyle = '#808080'; g.fillRect(0, 0, 512, 512);
   for (let k = 0; k < 26000; k++) { const v = r() < .5 ? 40 : 215, s = 1 + r() * r() * 7; g.fillStyle = `rgba(${v},${v},${v},${.08 + r() * .3})`; g.fillRect(r() * 512, r() * 512, s, s); }
 }), false));
-/** Komşu binaların cephesi: 4 × 4 pencere aralığı. Renk köşe renginden gelir, doku nötrdür. */
-export const facadeTexture = lazy(() => {
-  const S = 1024, n = 4, c = S / n, r = rng(17), win = [];
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) win.push({ x: i * c, y: j * c, balcony: (i + j) % 4 === 1, w: .36 + r() * .14, b: r(), blind: r() });
-  const map = canvas(S, S, g => {
-    g.fillStyle = '#e4e1db'; g.fillRect(0, 0, S, S);
-    for (let k = 0; k < 5000; k++) { g.fillStyle = `rgba(${r() < .5 ? '90,84,76' : '255,255,255'},${r() * .06})`; g.fillRect(r() * S, r() * S, 3, 3 + r() * 12); }
-    for (const q of win) {
-      const w = q.w * c, x = q.x + (c - w) / 2, top = q.y + c * .2, h = c * (q.balcony ? .68 : .46);
-      g.fillStyle = '#f7f6f3'; g.fillRect(x - 6, top - 6, w + 12, h + 12);
-      const gr = g.createLinearGradient(0, top, 0, top + h); gr.addColorStop(0, `rgb(${70 + q.b * 40 | 0},${84 + q.b * 40 | 0},${98 + q.b * 40 | 0})`); gr.addColorStop(1, '#2f3942'); g.fillStyle = gr; g.fillRect(x, top, w, h);
-      if (q.blind > .45) { g.fillStyle = 'rgba(236,230,218,.75)'; g.fillRect(x, top, w, h * (q.blind - .3)); }
-      g.fillStyle = '#f7f6f3'; g.fillRect(x + w / 2 - 3, top, 6, h);
-      if (q.balcony) { g.fillStyle = 'rgba(70,74,78,.8)'; for (let k = 0; k <= 14; k++) g.fillRect(q.x + c * .14 + k * c * .72 / 14, q.y + c * .6, 3, c * .32); g.fillRect(q.x + c * .14, q.y + c * .59, c * .73, 6); }
-      g.fillStyle = 'rgba(0,0,0,.16)'; g.fillRect(q.x, q.y + c - 7, c, 7);           // kat çizgisi
-    }
-  });
-  const rough = canvas(S / 2, S / 2, g => { g.fillStyle = 'rgb(240,240,240)'; g.fillRect(0, 0, S, S); g.scale(.5, .5); g.fillStyle = 'rgb(60,60,60)'; for (const q of win) { const w = q.w * c; g.fillRect(q.x + (c - w) / 2, q.y + c * .2, w, c * (q.balcony ? .68 : .46)); } });
-  return { map: tex(map), roughnessMap: tex(rough, false) };
-});

@@ -1,10 +1,9 @@
-// Evin gerçek çevresi, 1 km çapında bir daire: uydu görüntüsü ya da harita zemini, komşu binalar ve ağaçlar. Ev kendi ekseninde kalır, çevre ona göre döndürülür;
-// böylece çarpışma, ışık ve tur hesapları değişmez.
+// Evin gerçek çevresi, 1 km çapında bir daire: uydu fotoğrafı ya da harita zemini. Ev kendi ekseninde kalır, çevre ona göre döndürülür;
+// böylece çarpışma, ışık ve tur hesapları değişmez. Komşu binalar modellenmez: fotoğrafta zaten vardırlar, tahmini kutular gerçeğe benzemiyordu.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { frame, loadImagery, loadFeatures, loadBuildings, inRing, RADIUS } from './geo.js';
+import { frame, loadImagery, loadFeatures, inRing, RADIUS } from './geo.js';
 import { drawGround, streetNames } from './osm-ground.js';
-import { facadeTexture, grainTexture, roofTile } from './materials.js';
+import { grainTexture } from './materials.js';
 import { buildYard } from './yard.js';
 import { put, mergeStatic } from './parts.js';
 
@@ -30,97 +29,62 @@ function sheet(f, box, hole, map, round) {                   // düz zemin; dı�
 }
 
 const segDist = (x, z, [ax, az], [bx, bz]) => { const dx = bx - ax, dz = bz - az, t = Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1))); return Math.hypot(ax + dx * t - x, az + dz * t - z); };
-/** Dört köşeli ize kırma çatı ekler; iz uygun değilse false. */
-function hipRoof(ring, y, to) {
-  const q = ring.filter((p, i) => { const a = ring.at(i - 1), b = ring[(i + 1) % ring.length], u = [p[0] - a[0], p[1] - a[1]], v = [b[0] - p[0], b[1] - p[1]]; return Math.abs(u[0] * v[1] - u[1] * v[0]) > 0.2 * Math.hypot(...u) * Math.hypot(...v); });
-  if (q.length !== 4) return false;
-  const len = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]); let [a, b, c, d] = q; if (len(a, b) < len(b, c)) [a, b, c, d] = [b, c, d, a];         // ab ve cd uzun kenarlar
-  const w = (len(b, c) + len(d, a)) / 2, l = (len(a, b) + len(c, d)) / 2; if (w < 3 || w > 22 || l > 45) return false;
-  const mid = (p, r) => [(p[0] + r[0]) / 2, (p[1] + r[1]) / 2], s = mid(d, a), e = mid(b, c), t = Math.min(0.48, w / 2 / l), h = y + w / 2 * 0.42;
-  const R = [s[0] + (e[0] - s[0]) * t, h, s[1] + (e[1] - s[1]) * t], Q = [s[0] + (e[0] - s[0]) * (1 - t), h, s[1] + (e[1] - s[1]) * (1 - t)], K = p => [p[0], y, p[1]];
-  for (const f of [[K(a), K(b), Q, R], [K(b), K(c), Q], [K(c), K(d), R, Q], [K(d), K(a), R]]) {
-    const A = new THREE.Vector3(...f[0]), B = new THREE.Vector3(...f[1]), n = B.clone().sub(A).cross(new THREE.Vector3(...f[2]).sub(A)).normalize(), flip = n.y < 0; if (flip) n.negate();
-    const dir = B.clone().sub(A).normalize(), T = 1.3, uv = p => { const v = new THREE.Vector3(...p).sub(A), u = v.dot(dir); return [u / T, Math.sqrt(Math.max(0, v.lengthSq() - u * u)) / T]; };
-    for (let k = 1; k < f.length - 1; k++) for (const i of flip ? [0, k + 1, k] : [0, k, k + 1]) { to.p.push(...f[i]); to.n.push(n.x, n.y, n.z); to.u.push(...uv(f[i])); }
-  }
-  return true;
-}
+/**
+ * Uydu fotoğrafı kendi renginde görünsün: sahnenin ışığı yerine yalnızca evin gölgesi ve günün saati uygulanır, sonra ton eşlemenin (AgX) tersi alınır.
+ * Sabitler three.js'in tonemapping_pars_fragment dosyasındandır.
+ */
+const PHOTO_PARS = e => `
+vec3 agxCurve( vec3 x ) { vec3 x2 = x * x, x4 = x2 * x2; return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232; }
+vec3 beforeAgx( vec3 c ) {
+	const mat3 wide = mat3( 0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0113, 0.8956 ), narrow = mat3( 1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187 );
+	const mat3 inset = mat3( 0.856627153315983, 0.137318972929847, 0.11189821299995, 0.0951212405381588, 0.761241990602591, 0.0767994186031903, 0.0482516061458583, 0.101439036467562, 0.811302368396859 );
+	const mat3 outset = mat3( 1.1271005818144368, -0.1413297634984383, -0.14132976349843826, -0.11060664309660323, 1.157823702216272, -0.11060664309660294, -0.016493938717834573, -0.016493938717834257, 1.2519364065950405 );
+	vec3 y = clamp( inverse( outset ) * pow( max( wide * c, 0.0 ), vec3( 1.0 / 2.2 ) ), 0.0, 0.95 ), lo = vec3( 0.0 ), hi = vec3( 1.0 );
+	for ( int i = 0; i < 12; i ++ ) { vec3 m = ( lo + hi ) * 0.5, s = step( y, agxCurve( m ) ); hi = mix( hi, m, s ); lo = mix( m, lo, s ); }
+	return narrow * ( inverse( inset ) * exp2( ( lo + hi ) * 0.5 * 16.499999 - 12.47393 ) ) / ${e.toFixed(3)};
+}`;
+const PHOTO_LIGHT = `
+	vec3 pSun = directionalLights[ 0 ].color; float pMax = max( pSun.r, pSun.g );
+	float pLit = clamp( reflectedLight.directDiffuse.g / max( 1e-5, diffuseColor.g * RECIPROCAL_PI * pSun.g * max( dot( normal, directionalLights[ 0 ].direction ), 0.0 ) ), 0.0, 1.0 );
+	vec3 pCol = mix( diffuseColor.rgb, vec3( 0.27, 0.26, 0.21 ), 0.45 * ( 1.0 - smoothstep( 9.0, 20.0, cameraPosition.y ) ) ) + 0.006;       // turda ayak altındaki bulanık koyu lekeler yumuşar
+	pCol *= mix( 0.38, 1.0, pLit ) * mix( vec3( 1.0 ), pSun / pMax, 0.2 ) * mix( 0.82, 1.0, clamp( ( pMax - 2.2 ) / 1.8, 0.0, 1.0 ) );
+	outgoingLight = beforeAgx( max( pCol, 0.002 + 0.04 * max( pCol.r, max( pCol.g, pCol.b ) ) ) );       // alt sınır: yuvarlama rengi eksiye düşürüp nokta nokta bozmasın
+`;
 
-/** Çevreyi kurar. Dönen nesne: { group, ground (tıklanabilir zeminler), count, tallest, streets, setGround('harita' | 'uydu'), blocked(x, z), dispose() } */
-export async function buildSite(house, site, sky, { light = false } = {}) {
+// turda göz hizasından bakınca fotoğraf ufka doğru çizgi çizgi uzar: çok yatık görülen yerler pusa karışır, kuş bakışında etkisi yoktur
+const PHOTO_HAZE = `#ifdef USE_FOG
+gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, ( 1.0 - smoothstep( 9.0, 20.0, cameraPosition.y ) ) * ( 1.0 - smoothstep( 0.04, 0.16, cameraPosition.y / distance( cameraPosition, vGr ) ) ) );
+#endif`;
+
+/** Çevreyi kurar. Dönen nesne: { group, ground (tıklanabilir zeminler), streets, setGround('harita' | 'uydu'), blocked(x, z), dispose() }. exposure: ekranın pozlaması */
+export async function buildSite(house, site, sky, { light = false, exposure = 1 } = {}) {
   // gök ışığı sabit dokudan gelir: turda sahneye takılan oda yansıması dışarıya bulaşmasın
   const mat = o => { const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0, envMap: sky, ...o }); m.envMapIntensity = 0.5; return m; };
   const bb = house.bounds, f = frame(site, bb.cx, bb.cz), group = new THREE.Group(), textures = [], ground = []; group.name = 'arsa';
   // zemin pikseli göz hizasında bulanık kalmasın diye ayak altına ince pürüz eklenir, uzakta kaybolur; alanın kenarı ufkun rengine karışır
-  const grainy = (M, k) => { M.onBeforeCompile = s => {
+  const grainy = (M, k, photo) => { M.onBeforeCompile = s => {
     s.uniforms.grain = { value: grainTexture() };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vGr;').replace('#include <fog_vertex>', '#include <fog_vertex>\nvGr = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vGr; uniform sampler2D grain;')
       .replace('#include <map_fragment>', `#include <map_fragment>\nfloat grF = 1.0 - smoothstep( 6.0, 70.0, distance( cameraPosition, vGr ) );\nfloat grV = texture2D( grain, vGr.xz * 0.9 ).g * 0.6 + texture2D( grain, vGr.zx * 0.21 ).g * 0.4;\ndiffuseColor.rgb *= mix( 1.0, ${(1 - k / 2).toFixed(2)} + ${k.toFixed(2)} * grV, grF );`)
       .replace('#include <fog_fragment>', `#include <fog_fragment>\n#ifdef USE_FOG\ngl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, smoothstep( ${(RADIUS * 0.84).toFixed(1)}, ${RADIUS.toFixed(1)}, distance( vGr.xz, vec2( ${bb.cx.toFixed(2)}, ${bb.cz.toFixed(2)} ) ) ) );\n#endif`);
-  }; M.customProgramCacheKey = () => 'zemin' + k + bb.cx.toFixed(2) + bb.cz.toFixed(2); return M; };
-  const makeGround = (layers, k) => {
-    const g = new THREE.Group(), mats = layers.map(({ canvas }) => { const t = new THREE.CanvasTexture(canvas); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; textures.push(t); return grainy(mat({ map: t }), k); });
+    if (photo) s.fragmentShader = s.fragmentShader.replace('void main() {', PHOTO_PARS(exposure) + '\nvoid main() {').replace('#include <opaque_fragment>', PHOTO_LIGHT + '#include <opaque_fragment>')
+      .replace('#include <fog_fragment>', '#include <fog_fragment>\n' + PHOTO_HAZE);
+  }; M.customProgramCacheKey = () => 'zemin' + k + !!photo + bb.cx.toFixed(2) + bb.cz.toFixed(2); return M; };
+  const makeGround = (layers, k, photo) => {
+    const g = new THREE.Group(), mats = layers.map(({ canvas }) => { const t = new THREE.CanvasTexture(canvas); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; textures.push(t); return grainy(mat({ map: t }), k, photo); });
     layers.forEach((l, i) => { const m = sheet(f, l.box, layers[i - 1]?.box, mats[i], i === layers.length - 1); ground.push(m); g.add(m); }); group.add(g);
-    return { g, mats, layers };
+    return { g };
   };
 
   const square = r => [f.X0 - r / f.metre, f.Y0 - r / f.metre, f.X0 + r / f.metre, f.Y0 + r / f.metre];
-  const feats = await loadFeatures(site, 14, RADIUS), list = await loadBuildings(feats, site), town = list.length > 600;       // sık yapılı yerde boşluklar beton, seyrek yerde kır zemini
+  const feats = await loadFeatures(site, 14, RADIUS), town = feats.filter(q => q.layer === 'building' && Math.hypot(q.geom[0][0][0] - f.X0, q.geom[0][0][1] - f.Y0) * f.metre < RADIUS).length > 300;       // sık yapılı yerde boşluklar beton, seyrek yerde kır zemini
   const map = makeGround([[150, light ? 2048 : 4096], [RADIUS, 2048]].map(([r, S]) => ({ canvas: drawGround(feats, square(r), S, f.metre, town), box: square(r) })), 1.1);
-  const roofsMap = new THREE.Group(); group.add(roofsMap);
 
   // bahçe: büyük çimenlik yerine parselin ya da ev çevresindeki payın kendisi
   const yard = buildYard(house, site, mat, { light }); if (yard) group.add(yard.group); else house.grass.visible = false;
 
-  const solids = [], roofParts = []; let tallest = 0;
-  const boxes = site => ({ x0: bb.x0 - site, x1: bb.x1 + site, z0: bb.z0 - site, z1: bb.z1 + site });
-  {
-    const H = boxes(0.3), wall = [], tint = new THREE.Color(), tiled = { p: [], n: [], u: [] }, flatRoof = [];
-    for (const b of list) {
-      const rings = b.rings.map(r => r.map(p => f.local(...p))), o = rings[0];
-      const cx = o.reduce((s, p) => s + p[0], 0) / o.length, cz = o.reduce((s, p) => s + p[1], 0) / o.length;
-      // arsanın üstündeki bugünkü yapı yeni evin yerindedir: gösterilmez
-      let over = !!yard?.inside(cx, cz);
-      if (yard && !over && Math.hypot(cx - bb.cx, cz - bb.cz) < 150) {          // dörtte birinden çoğu parselin içindeyse o da eski yapıdır; daha azı veri kaymasıdır, komşu sayılır
-        const X = o.map(p => p[0]), Z = o.map(p => p[1]), x0 = Math.min(...X), z0 = Math.min(...Z), w = Math.max(...X) - x0, d = Math.max(...Z) - z0; let n = 0, k = 0;
-        for (let i = 0.5; i < 10; i++) for (let j = 0.5; j < 10; j++) { const x = x0 + w * i / 10, z = z0 + d * j / 10; if (inRing(x, z, o)) { n++; if (yard.inside(x, z)) k++; } }
-        over = k > n * 0.25;
-      }
-      for (let i = 0; i <= 4 && !over; i++) for (let j = 0; j <= 4 && !over; j++) over = inRing(H.x0 + (H.x1 - H.x0) * i / 4, H.z0 + (H.z1 - H.z0) * j / 4, o);
-      if (over) continue;
-      if (Math.hypot(cx - bb.cx, cz - bb.cz) < 70) tallest = Math.max(tallest, b.h);
-      const seed = Math.abs(Math.round(cx * 7.3) * 31 + Math.round(cz * 5.1) * 17), floors = Math.max(1, Math.round((b.h - b.base) / 3)), y0 = GROUND + b.base, y1 = GROUND + b.h;
-      tint.set(TINTS[seed % TINTS.length]);
-      const pos = [], nor = [], uv = [], col = [];
-      for (const [ri, r] of rings.entries()) {
-        const A = r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0), s = (A > 0) === (ri === 0) ? 1 : -1;       // yüzler dışarı baksın
-        for (let i = 0; i < r.length; i++) {
-          const p = r[i], q = r[(i + 1) % r.length], dx = q[0] - p[0], dz = q[1] - p[1], len = Math.hypot(dx, dz); if (len < 0.05) continue;
-          const n = [s * dz / len, 0, -s * dx / len], bays = len < 2 ? 0 : Math.max(1, Math.round(len / 3.2)), u0 = (seed + i) % 4;
-          const quad = [[p, y0, u0, 0], [q, y0, u0 + bays, 0], [q, y1, u0 + bays, floors], [p, y1, u0, floors]];
-          for (const k of s > 0 ? [1, 0, 3, 1, 3, 2] : [0, 1, 2, 0, 2, 3]) { const [v, y, a, c] = quad[k]; pos.push(v[0], y, v[1]); nor.push(...n); uv.push(a / 4, c / 4); col.push(tint.r, tint.g, tint.b); }
-        }
-      }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); wall.push(g);
-      const V = r => r.map(p => new THREE.Vector2(p[0], p[1])), flat = rings.flat(), merc = b.rings.flat(), rp = [], rm = [];
-      for (const t of THREE.ShapeUtils.triangulateShape(V(o), rings.slice(1).map(V))) {
-        const [a, c, d] = t.map(i => flat[i]), up = (c[0] - a[0]) * (d[1] - a[1]) - (c[1] - a[1]) * (d[0] - a[0]) < 0;
-        for (const i of up ? t : [t[0], t[2], t[1]]) { rp.push(flat[i][0], y1, flat[i][1]); rm.push(merc[i]); }
-      }
-      roofParts.push({ rp, rm });
-      // dört köşeli, çok büyük olmayan binaya kırma çatı (temsili: çatı biçimi bu veride yok), ötekilere düz çatı
-      if (!(rings.length === 1 && seed % 4 && b.h < 24 && hipRoof(o, y1, tiled))) flatRoof.push(rp);
-      const xs = o.map(p => p[0]), zs = o.map(p => p[1]);
-      if (b.base < 2) solids.push({ o, x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs) });
-    }
-    const add = (g, material, to = group) => { const M = new THREE.Mesh(g, material); M.castShadow = M.receiveShadow = true; M.name = 'komsu'; to.add(M); };
-    if (wall.length) { const F = facadeTexture(); add(mergeGeometries(wall), mat({ map: F.map, roughnessMap: F.roughnessMap, vertexColors: true, color: 0xcfcfcf })); wall.forEach(g => g.dispose()); }
-    const geo = (p, n, u) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(u, 2)); return g; };
-    if (tiled.p.length) { const T = roofTile('kirmizi'); add(geo(tiled.p, tiled.n, tiled.u), mat({ map: T.map, normalMap: T.normalMap, color: 0xa08c84, roughness: 0.95 }), roofsMap); }
-    const fp = flatRoof.flat(); if (fp.length) add(geo(fp, fp.map((_, i) => (i % 3 === 1 ? 1 : 0)), Array.from({ length: fp.length / 3 * 2 }, (_, i) => fp[(i >> 1) * 3 + (i % 2) * 2] / 3)), mat({ map: grainTexture(), color: 0xb9b4aa }), roofsMap);
-  }
-  // ağaçlar: orman ve parkların içine serpilir (tek tek yerleri bu veride yok)
+  // ağaçlar: orman ve parkların içine serpilir (tek tek yerleri bu veride yok). Yalnızca harita zemininde: fotoğrafta ağaçlar zaten görünür
   {
     const wood = new THREE.Group(), rnd = (s => () => (s = (s * 16807) % 2147483647) / 2147483647)(91), max = light ? 25 : 70; let n = 0;
     const paths = feats.filter(q => q.layer === 'transportation' && q.p.brunnel !== 'tunnel').flatMap(q => q.geom.map(r => r.map(p => f.local(...p))));
@@ -129,39 +93,21 @@ export async function buildSite(house, site, sky, { light = false } = {}) {
     for (let k = 0; k < 6000 && n < max && areas.length; k++) {
       const a = rnd() * Math.PI * 2, d = 12 + rnd() * 210, x = bb.cx + Math.cos(a) * d, z = bb.cz + Math.sin(a) * d;
       if (yard?.inside(x, z) || yard?.near(x, z, 2) || (x > bb.x0 - 2 && x < bb.x1 + 2 && z > bb.z0 - 2 && z < bb.z1 + 2)) continue;
-      if (!areas.some(r => inRing(x, z, r[0]) && !r.slice(1).some(h => inRing(x, z, h))) || blocked(x, z, 1.8) || nearRoad(x, z)) continue;
+      if (!areas.some(r => inRing(x, z, r[0]) && !r.slice(1).some(h => inRing(x, z, h))) || nearRoad(x, z)) continue;
       const s = 1.1 + rnd() * 0.9; put(wood, n % 3 === 1 ? 'agac2_hafif' : 'agac1_hafif', { x, y: GROUND, z, rot: rnd() * 6, w: 3.2 * s, h: 4.3 * s, d: 3.2 * s }); n++;
     }
-    if (n) group.add(mergeStatic(wood));
+    if (n) map.g.add(mergeStatic(wood));
   }
 
   // ── uydu görüntüsü
   let photo = null;
   async function setGround(kind) {
-    if (kind === 'uydu' && !photo) {
-      const P = makeGround(await loadImagery(site), 1.1), L = P.layers, parts = L.map(() => []), R = new THREE.Group();       // çatılar görüntünün o binaya düşen parçasını taşır
-      for (const { rp, rm } of roofParts) if (rp.length) {
-        const near = rm.every(([X, Y]) => X > L[0].box[0] && X < L[0].box[2] && Y > L[0].box[1] && Y < L[0].box[3]) ? 0 : L.length - 1, B = L[near].box, g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(rp.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
-        g.setAttribute('uv', new THREE.Float32BufferAttribute(rm.flatMap(([X, Y]) => [(X - B[0]) / (B[2] - B[0]), 1 - (Y - B[1]) / (B[3] - B[1])]), 2)); parts[near].push(g);
-      }
-      parts.forEach((gs, i) => { if (gs.length) { const M = new THREE.Mesh(mergeGeometries(gs), P.mats[i]); M.castShadow = M.receiveShadow = true; R.add(M); gs.forEach(g => g.dispose()); } });
-      group.add(R); photo = { ...P, R };
-    }
-    const sat = kind === 'uydu'; map.g.visible = roofsMap.visible = !sat; if (photo) photo.g.visible = photo.R.visible = sat;
+    if (kind === 'uydu' && !photo) photo = makeGround(await loadImagery(site), 0.5, true);
+    map.g.visible = kind !== 'uydu'; if (photo) photo.g.visible = kind === 'uydu';
   }
 
-  /** Komşu binanın içi ya da duvar dibi mi, gezilebilen alanın dışı mı? */
-  function blocked(x, z, R = 0.35) {
-    if (Math.hypot(x - bb.cx, z - bb.cz) > RADIUS - 60 || yard?.blocked(x, z, R)) return true;
-    for (const s of solids) {
-      if (x < s.x0 - R || x > s.x1 + R || z < s.z0 - R || z > s.z1 + R) continue;
-      if (inRing(x, z, s.o)) return true;
-      for (let i = 0; i < s.o.length; i++) if (segDist(x, z, s.o[i], s.o[(i + 1) % s.o.length]) < R) return true;
-    }
-    return false;
-  }
+  /** Bahçe duvarı mı, gezilebilen alanın dışı mı? */
+  const blocked = (x, z, R = 0.35) => Math.hypot(x - bb.cx, z - bb.cz) > RADIUS - 60 || !!yard?.blocked(x, z, R);
   const streets = streetNames(feats, f.X0, f.Y0, f.metre).map(q => { const [x, z] = f.local(q.X, q.Y); return { n: q.n, x, z }; });
-  return { group, ground, frame: f, count: solids.length, tallest, streets, setGround, blocked, dispose() { textures.forEach(t => t.dispose()); } };
+  return { group, ground, frame: f, streets, setGround, blocked, dispose() { textures.forEach(t => t.dispose()); } };
 }
-const TINTS = ['#efe9dd', '#e6dccb', '#f3efe8', '#e2d3bd', '#d9d6cf', '#ead9c6', '#dfe0dc', '#e8cfb8', '#f1e6c8', '#cfd4d2'];
