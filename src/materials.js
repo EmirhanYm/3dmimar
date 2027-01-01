@@ -9,7 +9,7 @@ const std = (c, r = .8, m = 0, extra = {}) => { const mt = new THREE.MeshStandar
 export const MAT = {
   wall: std(0xf6f2ea, .94), slab: std(0xf4f1ea, .95), roofTop: std(0xc9c6bf, .9), skirt: std(0xfafaf7, .45),
   sill: std(0xe4e0d8, .35), oak: std(0xc49a68, .55), walnut: std(0x5b3f2b, .5),
-  glass: new THREE.MeshPhysicalMaterial({ color: 0xdcefff, transparent: true, opacity: .12, roughness: .02, metalness: 0, reflectivity: .6, depthWrite: false, envMapIntensity: 1.4 }),
+  glass: new THREE.MeshPhysicalMaterial({ color: 0xdcefff, transparent: true, opacity: .12, roughness: .02, metalness: 0, reflectivity: .6, depthWrite: false, envMapIntensity: 0.8 }),
   frame: std(0x33373b, .45, .5), grass: std(0xffffff, 1)
 };
 

@@ -8,7 +8,12 @@ const REACH = 0.18;                                        // yüzeyin odaya bak
 
 const U = {
   rlOn: { value: 0 }, rlDay: { value: null }, rlLamp: { value: null }, rlGrid: { value: new THREE.Vector4() }, rlFloor: { value: new THREE.Vector2(3, 1) },
-  rlSky: { value: new THREE.Color(2, 2, 2) }, rlLampColor: { value: new THREE.Color() }, rlLampY: { value: 2.6 }
+  rlSky: { value: new THREE.Color(2, 2, 2) }, rlLampColor: { value: new THREE.Color() }, rlLampY: { value: 2.6 },
+  // sekme ışığı (lightbake.js): noktadaki ışık ve yönü, duvardan uzaklaştırma kayması, geçiş ve gözün alışması
+  giOn: { value: 0 }, giGain: { value: 1 }, giA: { value: null }, giB: { value: null }, giPush: { value: null }, giBox: { value: new THREE.Vector3() }, giSize: { value: new THREE.Vector3(1, 1, 1) }, giPushBox: { value: new THREE.Vector4() }, giLamp: { value: new THREE.Color() },
+  giOut: { value: 0.9 }, giSun: { value: 2.2 },          // dışarının ışığı (göz içeriye alışkın) ve içeriye düşen güneşin gücü
+  // kutu yansıması: odanın görüntüsü duvarlara oturtulur, pencere yansıması zeminde doğru yere düşer
+  pbMin: { value: new THREE.Vector3() }, pbMax: { value: new THREE.Vector3() }, pbPos: { value: new THREE.Vector3() }
 };
 export const roomLight = U;
 
@@ -83,6 +88,7 @@ const PARS = /* glsl */`
   varying vec3 vRoomPos;
   uniform float rlOn; uniform highp sampler2DArray rlDay; uniform highp sampler2DArray rlLamp;
   uniform vec4 rlGrid; uniform vec2 rlFloor; uniform vec3 rlSky; uniform vec3 rlLampColor; uniform float rlLampY;
+  uniform float giOn; uniform float giGain; uniform highp sampler3D giA; uniform highp sampler3D giB; uniform highp sampler2DArray giPush; uniform vec3 giBox; uniform vec3 giSize; uniform vec4 giPushBox; uniform vec3 giLamp; uniform float giOut; uniform float giSun; uniform vec3 pbMin; uniform vec3 pbMax; uniform vec3 pbPos;
 `;
 const APPLY = /* glsl */`
   #if defined( RE_IndirectDiffuse ) && defined( RE_Direct )
@@ -95,17 +101,34 @@ const APPLY = /* glsl */`
     float rlE = 0.62 * rlD.w + rlD.z * ( 0.2 + 0.3 * max( rlN.y, 0.0 ) + 0.22 * max( - rlN.y, 0.0 ) ) + 0.95 * max( dot( rlN.xz, rlD.xy ), 0.0 );
     rlE = clamp( pow( max( rlE, 0.0 ), 0.62 ), 0.16, 2.1 );
     irradiance = rlSky * rlE; iblIrradiance = vec3( 0.0 );
+    float giVis = 1.0;
+    if ( giOn > 0.0 ) {
+      vec3 giN = inverseTransformDirection( nonPerturbedNormal, viewMatrix ), giP = vRoomPos + giN * 0.12;
+      giP.xz = vRoomPos.xz + giN.xz * 0.03; giP.xz += texture( giPush, vec3( ( giP.xz - giPushBox.xy ) * giPushBox.zw, rlL ) ).xy;
+      vec3 giUv = ( giP - giBox ) * giSize; vec4 gA = texture( giA, giUv ); vec4 gB = texture( giB, giUv ); vec3 gR = gB.xyz / max( dot( gA.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 1e-5 );
+      gR *= min( 1.0, 0.72 / max( length( gR ), 1e-4 ) );
+      float gD = 1.0 + 2.0 * dot( gR, rlN );
+      float giG = mix( giGain, giOut, gB.w ); reflectedLight.directDiffuse *= mix( 1.0, mix( giSun * smoothstep( rlLampY + 0.04, rlLampY, vRoomPos.y - rlL * rlFloor.x ), 1.0, gB.w ), giOn );      // buraya kadar yalnızca güneş toplanmıştır; tavan birleşiminden sızan ince çizgi kesilir
+      irradiance = mix( irradiance, gA.rgb * ( PI * giG * ( gD < 0.35 ? 0.35 * exp( ( gD - 0.35 ) * 1.6 ) : gD ) ), giOn ); giVis = mix( 1.0, gA.a, giOn );
+    }
     vec4 rlS = texture( rlLamp, rlUv );
     if ( rlS.z > 0.5 ) {
       vec3 toL = vec3( rlS.x, rlL * rlFloor.x + rlLampY, rlS.y ) - vRoomPos; float d2 = max( dot( toL, toL ), 0.06 ); toL = normalize( toL );
       directLight.visible = true; directLight.direction = normalize( ( viewMatrix * vec4( toL, 0.0 ) ).xyz );
       // penceresiz odada göz lambaya alışır
       directLight.color = rlLampColor * mix( 2.0, 1.0, smoothstep( 0.16, 0.6, rlE ) ) * clamp( toL.y * 0.85 + 0.25, 0.0, 1.0 ) / d2;
+      directLight.color = mix( directLight.color, giLamp * giGain * giVis * clamp( toL.y * 0.85 + 0.25, 0.0, 1.0 ) / d2, giOn );
       RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
     }
   }
   #endif
 `;
+const ENVMAP = THREE.ShaderChunk.envmap_physical_pars_fragment.replace('vec4 envMapColor = textureCubeUV( envMap, reflectVec, roughness );', `
+			if ( rlOn > 0.0 && all( greaterThan( vRoomPos, pbMin ) ) && all( lessThan( vRoomPos, pbMax ) ) ) {
+				vec3 pbT = max( ( pbMax - vRoomPos ) / reflectVec, ( pbMin - vRoomPos ) / reflectVec );
+				reflectVec = vRoomPos + reflectVec * min( min( pbT.x, pbT.y ), pbT.z ) - pbPos;
+			}
+			vec4 envMapColor = textureCubeUV( envMap, reflectVec, roughness );`);
 const patched = new WeakSet();
 /** Malzemeye oda ışığını okuma kodunu ekler (malzeme başına bir kez). rlOn = 0 iken görüntü değişmez. */
 export function useRoomLight(root) {
@@ -116,7 +139,7 @@ export function useRoomLight(root) {
     m.onBeforeCompile = s => {
       Object.assign(s.uniforms, U);
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRoomPos;').replace('#include <fog_vertex>', '#include <fog_vertex>\nvRoomPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + PARS).replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>' + APPLY);
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>' + PARS).replace('#include <envmap_physical_pars_fragment>', ENVMAP).replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>' + APPLY);
     };
     m.customProgramCacheKey = () => 'oda-isigi';
     m.needsUpdate = true;

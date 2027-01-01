@@ -4,11 +4,13 @@ import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { N8AOPass } from 'n8ao';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildHouse } from './house3d.js';
 import { RES } from './analyze.js';
 import { bakeRoomLight, useRoomLight, roomLight } from './roomlight.js';
+import { skyDome } from './look.js';
+import { startLightBake } from './lightbake.js';
 import { frame as siteFrame, sunAt, dayHours, IMAGERY, OSM_CREDIT } from './geo.js';
 import { buildSite } from './site3d.js';
 
@@ -64,6 +66,9 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   Object.assign(sky.material.uniforms.turbidity, { value: 4 });
   sky.material.uniforms.rayleigh.value = 1.2; sky.material.uniforms.mieCoefficient.value = 0.004; sky.material.uniforms.mieDirectionalG.value = 0.82;
   scene.add(sky);
+  // gerçek arsada çevre zaten gerçektir, orada yalnızca atmosfer görünür
+  const dome = model.site ? null : skyDome({ light: isTouch, onReady: () => { dome.mesh.visible = true; sky.visible = false; room.key = ''; setTime(hour); } });
+  if (dome) scene.add(dome.mesh);
 
   // son işlem: ortam gölgelemesi (köşeler, eşya altları, duvar dipleri), yumuşak kenar, ton eşleme
   const useFx = !isTouch;
@@ -72,16 +77,13 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const rt = new THREE.WebGLRenderTarget(innerWidth, innerHeight, { type: THREE.HalfFloatType, samples: 4 });
     composer = new EffectComposer(renderer, rt);
     composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
-    composer.addPass(new RenderPass(scene, camera));
-    gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
-    // köşe gölgesi yumuşaktır, karenin yarı süresini alır: düşük çözünürlükte hesaplanır, sahne tam çözünürlükte kalır
-    const full = gtao.setSize.bind(gtao); gtao.setSize = (w, h) => full(Math.round(w * 0.7), Math.round(h * 0.7));
-    gtao.blendIntensity = 0.8;                      // köşe gölgesinin bir kısmı modellerde ve zeminde zaten hazır
-    gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.6, thickness: 1.2, scale: 1.0, samples: 8 });
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
-    // saydam camlar ve gökyüzü gölgelemeye katılmaz (yoksa pencere önlerinde lekeler oluşur)
-    const ov = gtao.overrideVisibility.bind(gtao);
-    gtao.overrideVisibility = function () { ov(); this.scene.traverse(o => { if (o.userData.noAO || (o.material && o.material.transparent)) o.visible = false; }); };
+    // köşe gölgesi sahneyi de kendi çizer; kapalıyken (yavaş cihazda hareket) düz çizim devreye girer
+    const plain = new RenderPass(scene, camera); plain.enabled = false; composer.addPass(plain);
+    gtao = new N8AOPass(scene, camera, innerWidth, innerHeight); gtao.beautyRenderTarget.samples = 4;
+    gtao.show = on => { gtao.enabled = on; plain.enabled = !on; };
+    Object.assign(gtao.configuration, { gammaCorrection: false, transparencyAware: false, halfRes: true, aoSamples: 16, denoiseSamples: 16, denoiseRadius: 12, aoRadius: 0.7, distanceFalloff: 0.8, intensity: 2.2 });
+    // kütüphane, ekranın en dış sırasında görüntü dışından okuyup koyu bir çizgi bırakıyor
+    { const m = gtao.effectCompositerQuad.material; m.fragmentShader = m.fragmentShader.replace('float weight = rangeCheck;', 'float weight = any( lessThan( p, ivec2( 0 ) ) ) || any( greaterThanEqual( p, textureSize( downsampledDepth, 0 ) ) ) ? 0.0 : rangeCheck;'); m.needsUpdate = true; }
     composer.addPass(gtao);
     composer.addPass(new OutputPass());
   }
@@ -113,6 +115,16 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (s === shadowSpan) return; shadowSpan = s;
     Object.assign(sun.shadow.camera, { left: -s, right: s, top: s, bottom: -s }); sun.shadow.camera.updateProjectionMatrix(); sun.shadow.normalBias = s > span ? 0.05 : 0.025; refreshShadow();
   }
+  // sekme ışığı: ev kurulunca arka planda hesaplanır, hazır olunca yumuşakça devreye girer. Göz, girilen odanın aydınlığına alışır.
+  const SUN_IN = 5, KEY = 1.9;
+  let bake = null, lights = null, gain = 0;
+  function updateLight(dt) {
+    if (!bake?.ready || mode !== 'tour') return;
+    const li = Math.max(0, Math.min(N - 1, Math.round(player.fy / FH))), L = house.info[li], c = L.cellAt(player.x, player.z), want = clamp(KEY / (bake.level(li, c < 0 ? -1 : L.f.roomId[c]) ** 0.8 * bake.ref ** 0.2), 1, 60);
+    const g = gain ? gain * (want / gain) ** (1 - Math.exp(-dt * 3)) : want, on = Math.min(1, roomLight.giOn.value + dt * 1.5);
+    if (Math.abs(g / (gain || 1) - 1) > 1e-3 || on !== roomLight.giOn.value) { dirty = true; if (on < 1 || Math.abs(want / g - 1) > 0.05) room.key = ''; }
+    gain = roomLight.giGain.value = g; roomLight.giOn.value = on;
+  }
   let hour = 15, date = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), north = null;
   if (site) north = siteFrame(site);
   const SKY_LOW = new THREE.Color(0xf4b98c), SKY_HIGH = new THREE.Color(0x9ccdf2), SUN_LOW = new THREE.Color(0xff9d5c), SUN_HIGH = new THREE.Color(0xfff3e0);
@@ -137,8 +149,11 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     hemi.color.copy(skyC).lerp(new THREE.Color(0xffffff), 0.6); hemi.intensity = 0.55 + 0.35 * k;
     // tur: pencereden giren ışığın rengi ve gücü; akşam gün ışığı azalır, lambalar öne çıkar (göz içeriye alıştığından renk nötre yakındır)
     roomLight.rlSky.value.copy(skyC).lerp(new THREE.Color(0xfffaf2), 0.88).multiplyScalar(2.6 + 1.8 * k); roomLight.rlLampColor.value.set(0xffdcae).multiplyScalar(8 - 4.5 * k);
+    lights = { dir: dir.toArray().map(v => +v.toFixed(4)), sky: skyC.clone().lerp(new THREE.Color(0xffffff), 0.7).multiplyScalar(0.4 + 0.6 * k).toArray(), sun: sun.color.clone().lerp(new THREE.Color(0xffffff), 0.4).multiplyScalar(SUN_IN * (0.35 + 0.65 * k)).toArray(), lamp: roomLight.giLamp.value.set(0xffe2bd).multiplyScalar(0.9 - 0.65 * k).toArray() };
+    bake?.update(lights);
     room.key = '';
     scene.fog.color.copy(skyC).lerp(new THREE.Color(0xffffff), 0.45);
+    dome?.set(dir, k, 3); if (dome?.ready) scene.fog.color.setRGB(0.2, 0.24, 0.15).multiplyScalar(0.8 + 1.4 * k);      // çimenlik, fotoğraftaki ağaç çizgisine karışır
     const hh = Math.floor(h), mm = Math.round((h - hh) * 60) % 60;
     $('v-tval').textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
   }
@@ -296,7 +311,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
       if (mode === 'tour') updateTour(0); else updateOrbit(0);      // kamera son yerine geçsin (tur yeni başlamış olabilir)
       draw(); const shot = document.createElement('canvas'); shot.width = cv.width; shot.height = cv.height; shot.getContext('2d').drawImage(cv, 0, 0);
       cullFurniture(true);
-      photo = photoMod.openPhoto({ host, backdrop: shot, house, camera, sun, sky, level, floorHeight: FH, name: (title || 'ev').toLocaleLowerCase('tr').replace(/\s+/g, '-'), onClose: back });
+      photo = photoMod.openPhoto({ host, backdrop: shot, house, camera, sun, sky: dome?.ready ? dome.mesh : sky, level, floorHeight: FH, name: (title || 'ev').toLocaleLowerCase('tr').replace(/\s+/g, '-'), onClose: back });
     } catch (e) { console.error(e); back(); $('v-help').textContent = 'Fotoğraf açılamadı. İnternet bağlantınızı kontrol edin.'; }
   }
   if ($('bFoto')) $('bFoto').onclick = takePhoto;
@@ -550,12 +565,19 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   function cullFurniture(all = mode !== 'tour' || renderer.shadowMap.needsUpdate) {
     levels.forEach((g, i) => { const fg = g.userData.furn; if (fg) fg.visible = all || Math.abs(player.y - i * FH) < FH * 0.9; });
   }
+  const boxes = new Map();
+  function roomBox(li, id) {
+    const key = li + '|' + id; if (boxes.has(key)) return boxes.get(key);
+    const L = house.info[li], b = new THREE.Box3();
+    if (id >= 0) for (let i = 0; i < L.W * L.Hh; i++) if (L.f.roomId[i] === id) { const x = L.wx(i % L.W), z = L.wz((i / L.W) | 0); if (x < b.min.x) b.min.x = x; if (x > b.max.x) b.max.x = x; if (z < b.min.z) b.min.z = z; if (z > b.max.z) b.max.z = z; }
+    b.min.y = li * FH - 0.02; b.max.y = li * FH + model.clearHeight + 0.02; b.min.x -= 0.02; b.min.z -= 0.02; b.max.x += 0.04; b.max.z += 0.04; boxes.set(key, b); return b;
+  }
   function updateReflection() {
     if (mode !== 'tour') return;
     const li = Math.max(0, Math.min(N - 1, Math.round(player.fy / FH))), L = house.info[li], c = L.cellAt(player.x, player.z), id = c < 0 ? -1 : L.f.roomId[c], key = li + '|' + id;
     if (key !== room.key && room.face < 0) {
       const lamp = house.lampSpots.find(l => l.l === li && l.room === id);
-      room.key = key; room.face = 0; room.cam.position.set(lamp ? lamp.x : player.x, li * FH + 1.5, lamp ? lamp.z : player.z); room.cam.updateMatrixWorld(true);
+      room.key = key; room.face = 0; room.box = roomBox(li, id); room.cam.position.set(lamp ? lamp.x : player.x, li * FH + 1.5, lamp ? lamp.z : player.z); room.cam.updateMatrixWorld(true);
       if (room.cam.coordinateSystem !== renderer.coordinateSystem) { room.cam.coordinateSystem = renderer.coordinateSystem; room.cam.updateCoordinateSystem(); }
     }
     if (room.face < 0) return;
@@ -564,6 +586,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     cursor.visible = cur;
     if (++room.face < 6) return;
     const next = pmrem.fromCubemap(room.rt.texture); scene.environment = next.texture; room.env?.dispose(); room.env = next; room.face = -1; dirty = true;
+    roomLight.pbPos.value.copy(room.cam.position); roomLight.pbMin.value.copy(room.box.min); roomLight.pbMax.value.copy(room.box.max);
   }
   // yalnızca görüntü değişince çiz: duran ekranda telefon ısınmaz, pil harcanmaz (2: bakış değişti, 1: yalnızca sahne)
   const seen = new Float64Array(12);
@@ -578,7 +601,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   const speed = { pr: maxPR, ao: true, retry: 1, sum: 0, n: 0, good: 0, warm: 6, sharp: true };
   function quality(sharp) {
     speed.sharp = sharp; const pr = sharp ? maxPR : speed.pr;
-    if (gtao) gtao.enabled = sharp || speed.ao;
+    gtao?.show(sharp || speed.ao);
     if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) { renderer.setPixelRatio(pr); if (composer) composer.setPixelRatio(pr); }
   }
   function adapt(ms) {
@@ -605,7 +628,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (photo) { raf = requestAnimationFrame(frame); return; }
     const gap = t - last, dt = Math.min(0.12, gap / 1000); last = t;
     if (mode === 'tour') updateTour(dt); else updateOrbit(dt);
-    updateReflection();
+    updateLight(dt); updateReflection();
     const ch = changed();
     if (ch === 2) still = 0; else still += gap;
     const settle = !speed.sharp && still > 160;
@@ -615,6 +638,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (ch || settle) { if (drew && ch === 2) adapt(gap); cullFurniture(); updateLabels(); draw(); drew = ch === 2; } else drew = false;
     raf = requestAnimationFrame(frame);
   }
+  try { bake = startLightBake(house, { floorHeight: FH, clearHeight: model.clearHeight, light: isTouch, onReady: () => { room.key = ''; dirty = true; } }); } catch (e) { console.warn('Işık hesabı başlatılamadı:', e); }
   setTime(15); setMode('maket');
   if (site) {
     const say = t => { $('v-credit').textContent = t; };
@@ -641,17 +665,17 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   raf = requestAnimationFrame(frame);
 
   const api = {
-    house, scene, camera, renderer, player, view, vel, orbit, spots, teleport, setMode, floorAt, tryMove, isFree, updateTour, pickFloor, keys, draw, setTime, gtao, speed,
+    house, scene, camera, renderer, player, view, vel, orbit, spots, teleport, setMode, floorAt, tryMove, isFree, updateTour, pickFloor, keys, draw, setTime, gtao, speed, get bake() { return bake; },
     takePhoto, get photo() { return photo; }, get mode() { return mode; }, set walkTarget(v) { walkTarget = v; },
     onBack: null, onLost: null, showSite, get around() { return around; },
     dispose() {
       alive = false; cancelAnimationFrame(raf); clearTimeout(relock);
-      photo?.close(); photoMod?.disposePhoto(); around?.dispose();
+      photo?.close(); photoMod?.disposePhoto(); around?.dispose(); bake?.dispose(); dome?.dispose();
       document.removeEventListener('pointerlockchange', onLockChange);
       if (document.pointerLockElement === cv) document.exitPointerLock();
       removeEventListener('keydown', onKeyDown); removeEventListener('keyup', onKeyUp); removeEventListener('blur', onBlur); removeEventListener('resize', onResize);
       scene.traverse(o => { if (o.geometry) o.geometry.dispose(); });
-      if (composer) { composer.renderTarget1.dispose(); composer.renderTarget2.dispose(); gtao.dispose(); }
+      if (composer) { composer.renderTarget1.dispose(); composer.renderTarget2.dispose(); gtao.beautyRenderTarget.dispose(); }
       room.env?.dispose(); room.rt.dispose(); pmrem.dispose(); renderer.dispose(); host.innerHTML = '';
     }
   };

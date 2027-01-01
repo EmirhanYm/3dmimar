@@ -1,4 +1,4 @@
-// Blender'da hazırlanan parça kütüphanesi (blender/parcalar.py → assets/parcalar.glb):
+// Parça kütüphanesi (blender/parcalar.py → assets/parcalar.glb, sculta/perde.sculta → assets/perde.glb):
 // yükler, parçayı plandaki ölçüye uydurur ve yerleştirilen parçaları malzeme başına tek çizimde birleştirir.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -10,14 +10,23 @@ let loading = null;
 
 /** Kütüphaneyi bir kez yükler. Hata olursa sonraki çağrı yeniden dener. */
 export function loadParts() {
-  return loading ??= new GLTFLoader().loadAsync(new URL('../assets/parcalar.glb', import.meta.url).href).then(gltf => {
-    for (const node of gltf.scene.children) {
+  const load = f => new GLTFLoader().loadAsync(new URL('../assets/' + f, import.meta.url).href);
+  return loading ??= Promise.all([load('parcalar.glb'), load('perde.glb').catch(e => console.warn('Perde yüklenemedi, perdesiz kurulacak:', e))]).then(files => {
+    for (const gltf of files) for (const node of gltf?.scene.children ?? []) {
       const prims = [];
-      node.traverse(o => { if (o.isMesh) prims.push({ geo: o.geometry, mat: material(o.material) }); });
-      const [w, h, d] = node.userData.boy;
+      node.traverse(o => { if (o.isMesh) prims.push({ geo: fabricUv(o.geometry), mat: material(o.material) }); });
+      // Blender parçası ölçüsünü kendi yazar, Sculta parçasında dosyadaki bilgiden alınır (x, derinlik, yükseklik)
+      const [w, h, d] = node.userData.boy ?? [0, 2, 1].map(i => node.userData.sculta.size[i]);
       parts.set(node.name, { size: { w, h, d }, slice: !!node.userData.dilim, edge: node.userData.kose ?? 0.12, mid: node.userData.orta ?? 0, prims });
     }
   }).catch(e => { loading = null; throw e; });
+}
+/** Doku yerleşimi olmayan parçaya (Sculta perdesi) kumaş yerleşimi verir: kumaş kıvrım boyunca ilerler. */
+function fabricUv(g) {
+  if (g.attributes.uv) return g;
+  const p = g.attributes.position, n = g.attributes.normal, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) { uv[i * 2] = (p.getX(i) + p.getZ(i) * Math.sign(-n.getX(i) * n.getZ(i) || 1)) / 0.13; uv[i * 2 + 1] = p.getY(i) / 0.13; }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); return g;
 }
 function material(m) {
   if (mats.has(m.name)) return mats.get(m.name);

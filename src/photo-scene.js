@@ -8,8 +8,7 @@ const LAMP = { color: 0xffe2b8, power: 4.5, size: 0.36 };
 const LEAF = /yaprak/;                                   // yapraklarda köşe rengi gölge değil ton taşır
 const isVisible = o => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
 
-/** Göğü eş dikdörtgen (equirect) HDR dokuya çizer. Güneş diski çizilmez: güneş ayrı ışıktır, iki kez sayılmasın. */
-function skyTexture(renderer, sky, w = 1024, h = 512) {
+function atmosphere(sky) {
   const src = sky.material, swap = (s, a, b) => { if (!s.includes(a)) throw new Error('Gök gölgelendiricisi beklenenden farklı: ' + a); return s.replace(a, b); };
   let vs = swap(src.vertexShader, 'varying vec3 vWorldPosition;', 'varying vec3 vWorldPosition; varying vec2 vUv;');
   vs = swap(vs, 'gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );', 'vUv = uv; gl_Position = vec4( position.xy, 0.0, 1.0 );');
@@ -19,7 +18,11 @@ function skyTexture(renderer, sky, w = 1024, h = 512) {
     'float aa = ( vUv.x - 0.5 ) * 2.0 * pi, bb = ( vUv.y - 0.5 ) * pi; vec3 direction = vec3( cos( bb ) * cos( aa ), sin( bb ), cos( bb ) * sin( aa ) );');
   fs = swap(fs, 'L0 += ( vSunE * 19000.0 * Fex ) * sundisk;', '');
   fs = fs.replace('#include <tonemapping_fragment>', '').replace('#include <colorspace_fragment>', '');
-  const mat = new THREE.ShaderMaterial({ uniforms: THREE.UniformsUtils.clone(src.uniforms), vertexShader: vs, fragmentShader: fs, depthTest: false, depthWrite: false });
+  return new THREE.ShaderMaterial({ uniforms: THREE.UniformsUtils.clone(src.uniforms), vertexShader: vs, fragmentShader: fs, depthTest: false, depthWrite: false });
+}
+/** Göğü eş dikdörtgen (equirect) HDR dokuya çizer: turda bahçe fotoğrafı (look.js) görünüyorsa odur, yoksa atmosfer. Güneş diski çizilmez: güneş ayrı ışıktır, iki kez sayılmasın. */
+function skyTexture(renderer, sky, w = 1024, h = 512) {
+  const mat = sky.userData.photoSky ? sky.userData.photoSky() : atmosphere(sky);
   const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.FloatType, depthBuffer: false }), quad = new FullScreenQuad(mat);
   renderer.setRenderTarget(rt); quad.render(renderer); renderer.setRenderTarget(null);
   const data = new Float32Array(w * h * 4); renderer.readRenderTargetPixels(rt, 0, 0, w, h, data);

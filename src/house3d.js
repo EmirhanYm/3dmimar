@@ -17,6 +17,31 @@ const paintMat = hex => {
   return paints.get(hex);
 };
 
+/** Çimenin iri açıklı koyulu lekeleri: doku tekrarı uzaktan dama gibi görünmesin. */
+function patchy(g) {
+  const p = g.attributes.position, c = new Float32Array(p.count * 3), h = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v); return (h(i, j) * (1 - a) + h(i + 1, j) * a) * (1 - b) + (h(i, j + 1) * (1 - a) + h(i + 1, j + 1) * a) * b; };
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), n = 0.55 * noise(x / 23, y / 23) + 0.3 * noise(x / 9 + 7, y / 9) + 0.15 * noise(x / 3.5, y / 3.5 + 3), k = 0.62 + 0.62 * n; c[i * 3] = k * (1.12 - 0.3 * n); c[i * 3 + 1] = k; c[i * 3 + 2] = k * 0.96; }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3)); return g;
+}
+const DRAPED = /salon|oturma|ya[şs]am|yatak|[çc]ocuk|misafir|living|bed/iu;
+/** Oturma ve yatak odasında dış pencerenin iki yanına fon perdesi asar; duvarı olmayan ya da önünde eşya duran yana asmaz. */
+function curtains({ ax, a, b, face, dir, rot }, L, bar, group, colBoxes, H) {
+  const { f, y0 } = L, W = 0.42, at = (u, n) => (ax ? { x: u, z: n } : { x: n, z: u }), cell = (u, n) => { const q = at(u, n); return L.cellAt(q.x, q.z); };
+  const r = f.roomId[cell((a + b) / 2, face + dir * 0.3)]; if (b - a < 0.8 || !(r >= 0) || !DRAPED.test(f.rooms[r].name)) return;
+  const ends = [];
+  for (const s of [-1, 1]) {
+    const m = s < 0 ? a - W / 2 + 0.05 : b + W / 2 - 0.05; let ok = true;
+    for (let t = 0; t <= 1; t += 0.1) { const u = s < 0 ? a - 0.03 - t * (W - 0.1) : b + 0.03 + t * (W - 0.1); if (!f.wall[cell(u, face - dir * 0.04)] || f.roomId[cell(u, face + dir * 0.13)] !== r) ok = false; }
+    const p = at(m, face + dir * 0.08), hx = (ax ? W : 0.14) / 2, hz = (ax ? 0.14 : W) / 2;
+    if (!ok || colBoxes.some(c => c.y1 < y0 + 2 && c.y2 > y0 + 0.1 && c.x1 < p.x + hx && c.x2 > p.x - hx && c.z1 < p.z + hz && c.z2 > p.z - hz && !(ax ? c.z1 < face && c.z2 > face : c.x1 < face && c.x2 > face))) continue;
+    put(group, 'perde', { ...p, y: y0 + 0.02, rot, h: H - 0.17 }); ends.push(m - W / 2, m + W / 2);
+  }
+  if (!ends.length) return;
+  const u1 = Math.min(a, ...ends) - 0.05, u2 = Math.max(b, ...ends) + 0.05, n1 = face + dir * 0.07, n2 = face + dir * 0.09, p = at(u1, Math.min(n1, n2)), q = at(u2, Math.max(n1, n2));
+  bar(p.x, y0 + H - 0.155, p.z, q.x, y0 + H - 0.135, q.z);                // korniş
+}
+
 /** light: telefon için hafif ağaçlar */
 export function buildHouse(model, { light = false } = {}) {
   const { floors, floorHeight: FH, clearHeight: H } = model;
@@ -137,7 +162,7 @@ export function buildHouse(model, { light = false } = {}) {
 
   for (const L of info) {
     const { f, li, W, Hh, y0, wx, wz, isExt, interior } = L;
-    const g = levels[li], batch = makeBatch(), wallBatch = makeBatch(), fixtures = new THREE.Group();   // kapı ve pencereler
+    const g = levels[li], batch = makeBatch(), wallBatch = makeBatch(), fixtures = new THREE.Group(), windows = [];   // kapı ve pencereler
     const top = li === floors.length - 1;
 
     // ── duvar hücrelerini sınıfla: iç mekâna değen tam duvar, yalnızca teras/dış alana değen korkuluk
@@ -209,6 +234,7 @@ export function buildHouse(model, { light = false } = {}) {
       const head = o.kind === 'pass' ? H : o.kind === 'door' ? o.height : o.sill + o.height;
       if (isOut(n1 - 0.15) !== isOut(n2 + 0.15)) {
         const y = o.kind === 'window' ? o.sill : 0;
+        if (o.kind === 'window') windows.push({ ax, a, b, face: isOut(n2 + 0.15) ? n1 : n2, dir: isOut(n2 + 0.15) ? -1 : 1, rot: inward });
         portals.push({ l: li, p: ax ? [a, y0 + y, c] : [c, y0 + y, a], u: ax ? [b - a, 0, 0] : [0, 0, b - a], v: [0, head - y, 0] });
       }
       if (o.kind === 'pass') continue;
@@ -283,6 +309,7 @@ export function buildHouse(model, { light = false } = {}) {
 
     // ── mobilya (planın tefriş katmanından)
     furnishFloor({ f, L, group: g, colBoxes, y0, H });
+    for (const w of windows) curtains(w, L, (...p) => addBox(batch, MAT.frame, ...p), fixtures, colBoxes, H);
     flush(batch, g);
     g.add(mergeStatic(fixtures));
   }
@@ -333,7 +360,7 @@ export function buildHouse(model, { light = false } = {}) {
   const bb = bounds(info, FH, floors.length);
   let grass;
   {
-    grass = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), MAT.grass); grass.rotation.x = -Math.PI / 2; grass.position.set(bb.cx, -0.02, bb.cz);
+    grass = new THREE.Mesh(patchy(new THREE.PlaneGeometry(260, 260, 120, 120)), MAT.grass.clone()); grass.material.vertexColors = true; grass.rotation.x = -Math.PI / 2; grass.position.set(bb.cx, -0.02, bb.cz);
     grass.receiveShadow = true; out.add(grass); floorMeshes.push(grass);
     const g0 = info[0], ob = makeBatch();
     for (const r of maskRects(g0.W, g0.Hh, i => !g0.f.outside[i])) addBox(ob, MAT.slab, g0.wx(r.x0), -0.2, g0.wz(r.y0), g0.wx(r.x1 + 1), -0.015, g0.wz(r.y1 + 1));
