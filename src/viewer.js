@@ -145,7 +145,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
 
   // ── durum
   const player = { x: 0, z: 0, y: 0, fy: 0 };
-  const view = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0 };
+  const view = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0, spin: 0 };       // spin: parmak kalktıktan sonra süren dönüş (rad/sn)
   const vel = { x: 0, z: 0 };
   const orbit = { theta: -0.75, phi: 0.95, r: Math.max(18, span * 2.1), auto: true, target: TARGET.clone(), vT: 0, vP: 0 };
   let mode = 'maket', walkTarget = null, stuckT = 0, bob = 0, bobAmp = 0, turn = 0, shown = N - 1, roofOn = false, arsa = false;
@@ -245,7 +245,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const bv = bestView(s);
     if (bv) {
       player.x = bv.x; player.z = bv.z; player.y = player.fy = s.y; vel.x = vel.z = 0; walkTarget = null;
-      view.yaw = view.tYaw = bv.yaw; view.pitch = view.tPitch = -0.08;
+      view.yaw = view.tYaw = bv.yaw; view.pitch = view.tPitch = -0.08; view.spin = 0;
       return;
     }
     let [x, z] = freeNear(s.p[0], s.p[1], s.y);
@@ -254,7 +254,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     player.x = x; player.z = z; player.y = player.fy = s.y;
     vel.x = vel.z = 0; walkTarget = null;
     const dx = s.t[0] - x, dz = s.t[1] - z;
-    view.yaw = view.tYaw = Math.atan2(-dx, -dz); view.pitch = view.tPitch = 0;   // göz hizası düz: duvarlar dik durur (mimari fotoğraf gibi)
+    view.yaw = view.tYaw = Math.atan2(-dx, -dz); view.pitch = view.tPitch = 0; view.spin = 0;   // göz hizası düz: duvarlar dik durur (mimari fotoğraf gibi)
   }
   function teleport(s, instant = false) {
     if (instant || mode !== 'tour') { setMode('tour'); place(s); return; }
@@ -371,13 +371,14 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   cv.addEventListener('pointerdown', e => {
     if (mode === 'maket' && e.button === 1) { e.preventDefault(); setPan(true); pan.mid = true; }
     cv.setPointerCapture(e.pointerId);
-    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() });
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), mt: e.timeStamp, v: 0 }); view.spin = 0;
     if (mode === 'maket') { orbit.auto = false; orbit.vT = orbit.vP = 0; }
     if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); }
   });
   // turda fare (oyunlardaki gibi): imleç kilitlenir ve gizlenir, fareyi oynatınca bakış döner, ekran kenarı sınır olmaz.
   // Tıklama: ekranın ortasındaki nişangâhın gösterdiği yere yürür. Boşluk ya da Esc turu durdurur: imleç serbest kalır,
   // bakış fareyi izlemez, düğmeler kullanılır. Ekrana tıklamak, Boşluk ya da "Devam et" sürdürür. Dururken sürükleyerek de bakılabilir.
+  const SWIPE = 2.1;                                           // rad: parmakla bir ekran eni kaydırma (~120°)
   const LOOK = 0.0011;                                         // rad / piksel (eskisinin ~yarısı)
   const locked = () => document.pointerLockElement === cv;
   let relock = 0;
@@ -413,8 +414,10 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
       if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); orbit.r = clamp(orbit.r * pinch0 / d, 6, R_MAX); pinch0 = d; }
       else { orbit.vT = -dx * 0.006; orbit.vP = -dy * 0.005; orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, 1.5); }
     } else if (ptrs.size === 1) {
-      const k = (camera.fov * Math.PI / 180) / innerHeight;       // tut-çek: 1 piksel = 1 piksel
-      view.tYaw += dx * k; view.tPitch = clamp(view.tPitch + dy * k, -1.15, 1.15);
+      // fare: tut-çek, 1 piksel = 1 piksel. Parmak: telefonun dar kenarı boyunca bir kaydırma SWIPE kadar döndürür, hızlı bırakılınca dönüş biraz sürer
+      const finger = e.pointerType !== 'mouse', k = finger ? SWIPE / Math.min(innerWidth, innerHeight) : (camera.fov * Math.PI / 180) / innerHeight;
+      view.tYaw += dx * k; view.tPitch = clamp(view.tPitch + dy * k * (finger ? 0.6 : 1), -1.15, 1.15);
+      if (finger) { const ms = Math.max(4, e.timeStamp - p.mt); p.v += (dx * k / ms * 1000 - p.v) * Math.min(1, ms / 30); p.mt = e.timeStamp; }
       cursor.visible = false;
     }
   });
@@ -423,6 +426,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const p = ptrs.get(e.pointerId); ptrs.delete(e.pointerId);
     if (!p || mode !== 'tour') return;
     const moved = Math.hypot(e.clientX - p.sx, e.clientY - p.sy), dt = performance.now() - p.t;
+    if (moved >= 7 && e.pointerType !== 'mouse' && e.timeStamp - p.mt < 60) view.spin = clamp(p.v, -6, 6);
     if (moved < 7 && dt < 400) {
       if (e.pointerType === 'mouse' && !locked()) { lockLook(); return; }          // dururken tıklama: devam et
       const cx = locked() ? innerWidth / 2 : e.clientX, cy = locked() ? innerHeight / 2 : e.clientY;
@@ -472,6 +476,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (keys.has('KeyD')) s += 1; if (keys.has('KeyA')) s -= 1;
     const want = (keys.has('ArrowLeft') || keys.has('KeyQ') ? 1.5 : 0) - (keys.has('ArrowRight') || keys.has('KeyE') ? 1.5 : 0);
     turn += (want - turn) * (1 - Math.exp(-dt * 12)); view.tYaw += turn * dt;      // tuşla dönüş yumuşak başlar ve biter
+    if (view.spin) { view.tYaw += view.spin * dt; view.spin *= Math.exp(-dt * 4.5); if (Math.abs(view.spin) < 0.03) view.spin = 0; }
     view.yaw = view.tYaw; view.pitch = view.tPitch;                                // fareyle bakış gecikmesizdir
     f += joy.y; s += joy.x;
     const manual = Math.abs(f) + Math.abs(s) > 0.05;

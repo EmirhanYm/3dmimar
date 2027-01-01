@@ -1,5 +1,6 @@
 // Harita ekranı: arsa bulunur, parsel sınırı girilir, evin gerçek ölçüsündeki izi üstüne sürüklenip döndürülür.
-import { IMAGERY, OSM_CREDIT, OSM_MAP, frame, findPlace, toMerc, loadFeatures, drawImageryTile } from './geo.js';
+import { frame, findPlace, toMerc, loadFeatures } from './geo.js';
+import { createSiteMap } from './site-map.js';
 import { parseCoords, orient, toLocal, clearances, signedArea, inPoly, isSimple, segDist, strip, edgeTypes, violations, defaultSetback, fitHouse, layoutYard, yardOf, EDGE, YARD, YARD_CHOICES } from './parcel.js';
 import { maskRegions, simplifyLoop } from './export-geom.js';
 import { RES } from './analyze.js';
@@ -27,11 +28,8 @@ export function planShape({ floors }) {
   return { loops, core: core.length ? core : loops, areas: parts.map(m => m.reduce((s, v) => s + v, 0) * RES * RES), door, w: bb.x1 - bb.x0, d: bb.z1 - bb.z0 };
 }
 
-const css = href => new Promise(ok => { if (document.querySelector(`link[href="${href}"]`)) return ok(); const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = l.onerror = ok; document.head.append(l); });
-
 /** site: önceki seçim ya da null. Sonuç onDone(site | null) ile döner; undefined: vazgeçildi. */
 export async function openMap(host, shape, site, onDone) {
-  const [L] = await Promise.all([import('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet-src.esm.js'), css('https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css')]);
   const s = { lat: null, lon: null, rot: 0, garden: 5, parcel: null, ...structuredClone(site || {}) }; s.yard = { ...YARD, ...s.yard };
   const floors = shape.areas.length; let mode = '', pen = [], open = null, note = '', choice = null;      // mode: 'ciz' (köşe köşe), 'kose' (köşeleri düzelt)
   host.innerHTML = `
@@ -48,16 +46,7 @@ export async function openMap(host, shape, site, onDone) {
     <div id="m-tip"></div>`;
   const $ = id => host.querySelector('#' + id), bar = host.querySelector('.map-bar');
   new ResizeObserver(() => { const p = $('m-panel'); if (p) p.style.setProperty('--ust', bar.offsetTop + bar.offsetHeight + 12 + 'px'); }).observe(bar);      // üst çubuk iki satıra kırılınca panel altında kalır
-  const map = L.map($('m-map'), { zoomControl: false, maxZoom: 21, doubleClickZoom: false, zoomAnimation: false }).setView(s.lat != null ? [s.lat, s.lon] : [39, 35.2], s.lat != null ? 19 : 6);
-  L.control.zoom({ position: 'bottomright' }).addTo(map);
-  const Uydu = L.GridLayer.extend({ createTile({ z, x, y }, done) { const c = document.createElement('canvas'); c.width = c.height = 256; drawImageryTile(c, z, x, y).then(() => done(null, c), e => done(e, c)); return c; } });
-  const base = {
-    Harita: L.tileLayer(OSM_MAP, { maxZoom: 21, maxNativeZoom: 19, attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap katkıcıları</a>' }).addTo(map),
-    Uydu: new Uydu({ maxZoom: 21, maxNativeZoom: IMAGERY.maxZoom, attribution: IMAGERY.credit + ' · ' + OSM_CREDIT })
-  };
-  L.control.layers(base, null, { collapsed: false, position: 'bottomleft' }).addTo(map);
-  map.attributionControl.setPrefix('');
-  for (const [n, z] of [['ev', 450], ['tut', 460]]) map.createPane(n).style.zIndex = z;        // ev bahçenin, tutamaçlar evin üstünde kalır
+  const map = await createSiteMap($('m-map'), s.lat != null ? [s.lat, s.lon] : [39, 35.2], s.lat != null ? 19 : 6);
 
   let layers = null;
   const at = (x, z) => frame(s).latLon(x, z);
@@ -66,55 +55,55 @@ export async function openMap(host, shape, site, onDone) {
   function draw() {
     $('m-rot').value = $('m-deg').value = Math.round(s.rot) % 360; $('m-gar').value = s.garden; $('m-gval').textContent = s.garden ? s.garden + ' m' : 'yok';
     $('m-ok').disabled = s.lat == null; $('m-del').style.display = site ? '' : 'none';
-    $('m-gar').parentElement.style.display = s.parcel ? 'none' : ''; $('m-map').classList.toggle('drawing', mode === 'ciz');
+    $('m-gar').parentElement.style.display = s.parcel ? 'none' : ''; $('m-map').classList.toggle('drawing', mode === 'ciz'); map.setFlat(!!mode);
     $('m-tip').textContent = mode === 'ciz' ? (pen.length < 3 ? 'Parselin köşelerine sırayla tıklayın.' : 'Bitirmek için ilk köşeye tıklayın ya da Bitir düğmesine basın.') : mode === 'kose' ? 'Köşeleri sürükleyin. Soluk noktayı sürüklemek köşe ekler, köşeye çift tıklamak siler.' : choice ? 'Dosyada birden çok parsel var: sizinkine tıklayın.' : s.parcel ? 'Evi ya da sarı tutamacı sürükleyin. Yola bakan kenara tıklayın: turuncu olur. Kırmızı taralı alan çekme mesafesidir.' : s.lat == null ? 'Arsayı bulun ve üstüne tıklayın: evin izi gerçek ölçüsünde oraya gelir.' : 'Evi sürükleyerek taşıyın, sarı tutamaçla döndürün. Kırmızı ok girişi, kesikli çizgi bahçeyi gösterir.';
     paintParcel(); if (s.lat == null) return;
     if (!layers) {
       layers = {
-        garden: L.polygon([], { color: '#2e7d32', weight: 2, dashArray: '6 6', pane: 'ev', fillColor: '#6fae4a', fillOpacity: 0.25, interactive: false }).addTo(map),
-        arm: L.polyline([], { color: '#e0a800', weight: 3, pane: 'ev', interactive: false }).addTo(map),
-        house: L.polygon([], { color: '#1f6feb', weight: 2, fillColor: '#fff', fillOpacity: 0.72, pane: 'ev', className: 'm-drag' }).addTo(map),
-        door: L.polyline([], { color: '#e5372b', weight: 5, pane: 'ev', interactive: false }).addTo(map),
-        knob: L.circleMarker([0, 0], { radius: 10, color: '#7a5b00', weight: 2, fillColor: '#ffd54a', fillOpacity: 1, pane: 'ev', className: 'm-drag' }).addTo(map)
+        garden: map.polygon([], { color: '#2e7d32', weight: 2, dashArray: '6 6', pane: 'ev', fillColor: '#6fae4a', fillOpacity: 0.25, interactive: false }).addTo(),
+        arm: map.line([], { color: '#e0a800', weight: 3, pane: 'ev', interactive: false }).addTo(),
+        house: map.polygon([], { color: '#1f6feb', weight: 2, fillColor: '#fff', fillOpacity: 0.72, pane: 'ev', className: 'm-drag' }).addTo(),
+        door: map.line([], { color: '#e5372b', weight: 5, pane: 'ev', interactive: false }).addTo(),
+        knob: map.dot([0, 0], { radius: 10, color: '#7a5b00', weight: 2, fillColor: '#ffd54a', fillOpacity: 1, pane: 'ev', className: 'm-drag' }).addTo()
       };
       drag(layers.house, p => { const q = frame(s).local(...merc(p)); s.from ??= q; const [la, lo] = at(q[0] - s.from[0], q[1] - s.from[1]); s.lat = la; s.lon = lo; });
       drag(layers.knob, p => { const f = frame({ ...s, rot: 0 }), [x, z] = f.local(...merc(p)); s.rot = (Math.atan2(x, -z) * 180 / Math.PI + 360) % 360; });
     }
-    layers.garden.setLatLngs(s.garden && !s.parcel ? corners(s.garden) : []);
-    layers.house.setLatLngs(shape.loops.map(l => [l.map(p => at(...p))]));
-    layers.arm.setLatLngs([at(0, -hd), at(0, -ahead())]); layers.knob.setLatLng(at(0, -ahead()));
-    if (shape.door) { const { x, z, nx, nz } = shape.door, P = (a, b) => at(x + nx * a - nz * b, z + nz * a + nx * b); layers.door.setLatLngs([[P(0.4, 0), P(4, 0)], [P(1.8, 1.3), P(0.4, 0), P(1.8, -1.3)]]); }
+    layers.garden.move(s.garden && !s.parcel ? corners(s.garden) : []);
+    layers.house.move(shape.loops.map(l => [l.map(p => at(...p))]));
+    layers.arm.move([at(0, -hd), at(0, -ahead())]); layers.knob.move(at(0, -ahead()));
+    if (shape.door) { const { x, z, nx, nz } = shape.door, P = (a, b) => at(x + nx * a - nz * b, z + nz * a + nx * b); layers.door.move([[P(0.4, 0), P(4, 0)], [P(1.8, 1.3), P(0.4, 0), P(1.8, -1.3)]]); }
   }
   const merc = ({ lat, lng }) => toMerc(lat, lng);
 
   // ── parsel
-  const own = L.layerGroup().addTo(map), yardL = L.layerGroup().addTo(map), home = () => frame(s.lat != null ? s : { lat: s.parcel.pts[0][0], lon: s.parcel.pts[0][1], rot: 0 });
+  const own = map.group(), yardL = map.group(), home = () => frame(s.lat != null ? s : { lat: s.parcel.pts[0][0], lon: s.parcel.pts[0][1], rot: 0 });
   const geoOf = f => ps => ps.map(p => f.latLon(...p)), GROUND = { cim: '#7fae55', parke: '#b9b3a8', cakil: '#d2c7ae', toprak: '#a07c55' };
   const m2 = v => v.toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); let frozen = false;
   function paintParcel() {
-    own.clearLayers(); if (frozen) return light(); yardL.clearLayers();
+    own.clear(); if (frozen) return light(); yardL.clear();
     if (mode === 'ciz') {
-      if (pen.length) L.polyline(pen, { color: '#2e7d32', weight: 3, interactive: false }).addTo(own);
-      pen.forEach((p, i) => { const m = L.circleMarker(p, { radius: i ? 5 : 9, color: '#1b5e20', weight: 2, fillColor: i ? '#fff' : '#ffd54a', fillOpacity: 1, interactive: !i }).addTo(own); if (!i) m.on('click', e => { L.DomEvent.stop(e); finish(); }); });
+      if (pen.length) map.line(pen, { color: '#2e7d32', weight: 3, interactive: false }).addTo(own);
+      pen.forEach((p, i) => { const m = map.dot(p, { radius: i ? 5 : 9, color: '#1b5e20', weight: 2, fillColor: i ? '#fff' : '#ffd54a', fillOpacity: 1, interactive: !i }).addTo(own); if (!i) m.onClick(finish); });
       return panel();
     }
-    if (choice) { choice.forEach(c => L.polygon(c.pts, { color: '#2e7d32', weight: 2, fillOpacity: 0.12 }).on('click', e => { L.DomEvent.stop(e); choice = null; setParcel(c.pts, 'koordinat', c.k); }).addTo(own)); return panel(); }
+    if (choice) { choice.forEach(c => map.polygon(c.pts, { color: '#2e7d32', weight: 2, fillOpacity: 0.12 }).onClick(() => { choice = null; setParcel(c.pts, 'koordinat', c.k); }).addTo(own)); return panel(); }
     light(); panel();
   }
   function light() {                                         // parsel, çekme mesafesi ve bahçe
     if (!s.parcel && s.lat == null) return;
     const f = home(), geo = geoOf(f), y = yardOf(s, shape, f); if (!y) return;
-    const setback = s.parcel?.setback || defaultSetback(floors), plan = s.lat != null && layoutYard(y.poly, y.front, s.yard, setback, shape), target = frozen ? own : yardL, flat = (r, c, o = 0.75) => r.length && L.polygon(r.map(q => [geo(q)]), { stroke: false, fillColor: c, fillOpacity: o, fillRule: 'nonzero', interactive: false }).addTo(target);
+    const setback = s.parcel?.setback || defaultSetback(floors), plan = s.lat != null && layoutYard(y.poly, y.front, s.yard, setback, shape), target = frozen ? own : yardL, flat = (r, c, o = 0.75) => r.length && map.polygon(r.map(q => [geo(q)]), { stroke: false, fillColor: c, fillOpacity: o, fillRule: 'nonzero', interactive: false }).addTo(target);
     if (s.parcel) flat([y.poly], GROUND[s.yard.zemin], 0.45);
-    if (plan) { flat(plan.on, GROUND[s.yard.on], 0.6); flat(plan.sert, '#b9b3a8'); flat(plan.oto, '#6d7075'); plan.trees.forEach(t => L.circleMarker(f.latLon(...t), { radius: 6, stroke: false, fillColor: '#2f6b2a', fillOpacity: 0.8, interactive: false }).addTo(target)); }
+    if (plan) { flat(plan.on, GROUND[s.yard.on], 0.6); flat(plan.sert, '#b9b3a8'); flat(plan.oto, '#6d7075'); plan.trees.forEach(t => map.dot(f.latLon(...t), { radius: 6, stroke: false, fillColor: '#2f6b2a', fillOpacity: 0.8, interactive: false }).addTo(target)); }
     if (s.parcel) {
       const types = edgeTypes(y.poly, y.front), bad = s.lat != null ? violations(y.poly, types, setback, shape.core) : [], over = s.lat != null ? -Math.min(0, ...clearances(y.poly, shape.loops)) : 0;
-      const bands = y.poly.map((_, i) => strip(y.poly, i, setback[types[i]])).filter(r => r.length); if (bands.length) L.polygon(bands.map(r => [geo(r)]), { stroke: false, fillColor: '#d93025', fillOpacity: 0.16, fillRule: 'nonzero', interactive: false }).addTo(target);
+      const bands = y.poly.map((_, i) => strip(y.poly, i, setback[types[i]])).filter(r => r.length); if (bands.length) map.polygon(bands.map(r => [geo(r)]), { stroke: false, fillColor: '#d93025', fillOpacity: 0.16, fillRule: 'nonzero', interactive: false }).addTo(target);
       y.poly.forEach((p, i) => {
         const q = y.poly[(i + 1) % y.poly.length], road = types[i] === 'on', len = Math.hypot(p[0] - q[0], p[1] - q[1]) * (s.parcel.k || 1), g = [f.latLon(...p), f.latLon(...q)];
-        const e = L.polyline(g, { color: bad.some(b => b.i === i) ? '#d93025' : road ? '#f08c00' : '#2e7d32', weight: road ? 6 : 4, interactive: false }).addTo(target);
-        if (len > 1.5) e.bindTooltip(`${m2(len)} m${road ? ' · yol' : ''}`, { permanent: true, direction: 'center', className: 'm-len' });
-        if (!frozen && mode !== 'kose') L.polyline(g, { color: '#000', opacity: 0, weight: 18 }).on('click', ev => { L.DomEvent.stop(ev); const F = s.parcel.front; s.parcel.front = F.includes(i) ? F.filter(v => v !== i) : [...F, i]; s.parcel.asked = true; draw(); }).addTo(target);
+        const e = map.line(g, { color: bad.some(b => b.i === i) ? '#d93025' : road ? '#f08c00' : '#2e7d32', weight: road ? 6 : 4, interactive: false }).addTo(target);
+        if (len > 1.5) e.label(`${m2(len)} m${road ? ' · yol' : ''}`, 'm-len');
+        if (!frozen && mode !== 'kose') map.line(g, { color: '#000', opacity: 0, weight: 18 }).onClick(() => { const F = s.parcel.front; s.parcel.front = F.includes(i) ? F.filter(v => v !== i) : [...F, i]; s.parcel.asked = true; draw(); }).addTo(target);
       });
       status = { bad, over, area: Math.abs(signedArea(y.poly)) * (s.parcel.k || 1) ** 2, plan };
     } else status = { plan };
@@ -123,16 +112,16 @@ export async function openMap(host, shape, site, onDone) {
   }
   let status = {};
   function grip(ll, o, move, end) {
-    const m = L.circleMarker(ll, { radius: 8, color: '#1b5e20', weight: 2, fillColor: '#fff', fillOpacity: 1, pane: 'tut', className: 'm-drag', ...o }).addTo(yardL), el = m.getElement(); let id = null;
+    const m = map.dot(ll, { radius: 8, color: '#1b5e20', weight: 2, fillColor: '#fff', fillOpacity: 1, pane: 'tut', className: 'm-drag', ...o }).addTo(yardL), el = m.el; let id = null;
     for (const t of ['mousedown', 'touchstart', 'click']) el.addEventListener(t, e => e.stopPropagation());
     el.addEventListener('pointerdown', e => { e.stopPropagation(); id = e.pointerId; el.setPointerCapture(id); });
-    el.addEventListener('pointermove', e => { if (e.pointerId !== id) return; const p = map.mouseEventToLatLng(e); m.setLatLng(p); move([p.lat, p.lng]); yardL.eachLayer(l => { if (l !== m && l.getElement?.() && !l.options.className) l.getElement().style.opacity = 0; }); yardL.eachLayer(l => l.closeTooltip?.()); frozen = true; draw(); });
+    el.addEventListener('pointermove', e => { if (e.pointerId !== id) return; const p = map.at(e); m.move(p); move([p.lat, p.lng]); yardL.each(l => { if (l !== m && !l.options.className) l.el.style.opacity = 0; if (l.tip) l.tip.style.opacity = 0; }); frozen = true; draw(); });
     for (const t of ['pointerup', 'pointercancel']) el.addEventListener(t, () => { if (id == null) return; id = null; if (frozen) { frozen = false; end?.(); draw(); } });
     return m;
   }
   function corner() {
     const P = s.parcel.pts, put = q => { if (!isSimple(q)) return; s.parcel.pts = q; s.parcel.k = 1; };
-    P.forEach((p, i) => grip(p, {}, q => put(P.map((v, k) => (k === i ? q : v)))).getElement().addEventListener('dblclick', e => { e.stopPropagation(); if (P.length < 4) return; const q = P.filter((_, k) => k !== i); if (!isSimple(q)) return; s.parcel.pts = q; s.parcel.k = 1; s.parcel.front = [...new Set(s.parcel.front.map(v => (v >= i && v > 0 ? v - 1 : v)))]; draw(); }));
+    P.forEach((p, i) => grip(p, {}, q => put(P.map((v, k) => (k === i ? q : v)))).el.addEventListener('dblclick', e => { e.stopPropagation(); if (P.length < 4) return; const q = P.filter((_, k) => k !== i); if (!isSimple(q)) return; s.parcel.pts = q; s.parcel.k = 1; s.parcel.front = [...new Set(s.parcel.front.map(v => (v >= i && v > 0 ? v - 1 : v)))]; draw(); }));
     P.forEach((p, i) => { const q = P[(i + 1) % P.length]; grip([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], { radius: 5, opacity: 0.6, fillOpacity: 0.6 }, v => { put([...P.slice(0, i + 1), v, ...P.slice(i + 1)]); if (s.parcel.pts.length > P.length) s.parcel.front = front0.flatMap(k => (k === i ? [i, i + 1] : k > i ? [k + 1] : [k])); }); });
     const front0 = s.parcel.front;
   }
@@ -156,7 +145,7 @@ export async function openMap(host, shape, site, onDone) {
   }
   const fitNow = () => { Object.assign(s, fitHouse(s.parcel.pts, s.parcel.front, s.parcel.setback, shape)); draw(); };
   /** Noktaları panelin ve çubukların örtmediği boşluğa sığdırır. */
-  function see(pts, pad) { const r = $('m-panel').getBoundingClientRect(), wide = innerWidth > 760; map.fitBounds(L.latLngBounds(pts).pad(pad), { maxZoom: 20, paddingTopLeft: wide ? [r.right, r.top] : [8, r.bottom], paddingBottomRight: [8, 100] }); }
+  function see(pts, pad) { const r = $('m-panel').getBoundingClientRect(), wide = innerWidth > 760; map.fit(pts, pad, { ...(wide ? { left: r.right, top: r.top } : { left: 8, top: r.bottom }), right: 8, bottom: 100 }); }
   async function setParcel(pts, src, k = 1, info = '') {
     if (!s.parcel) s.yard.oto ||= 1;
     const p = s.parcel = { pts: orient(pts), front: [], setback: s.parcel?.setback || defaultSetback(floors), src, k }; open = null; mode = '';
@@ -192,12 +181,12 @@ export async function openMap(host, shape, site, onDone) {
     const a = e.target.dataset.a; if (!a) return; note = '';
     if (a === 'kod') { open = 'kod'; draw(); return $('m-kod').focus(); }
     if (a === 'dwg') return $('m-file').click();
-    if (a === 'ciz') { if (map.getZoom() < 17) { note = 'Önce arsaya yaklaşın: adres arayın ya da haritayı büyütün.'; return draw(); } mode = 'ciz'; pen = []; }
+    if (a === 'ciz') { if (map.zoom() < 17) { note = 'Önce arsaya yaklaşın: adres arayın ya da haritayı büyütün.'; return draw(); } mode = 'ciz'; pen = []; }
     if (a === 'geri') pen.pop();
     if (a === 'bitir') return finish();
     if (a === 'kapat') { mode = ''; open = null; choice = null; pen = []; }
     if (a === 'uygula') {
-      const text = $('m-kod').value, dom = +$('m-dom').value || null, near = map.getZoom() > 8 ? map.getCenter().lng : null;
+      const text = $('m-kod').value, dom = +$('m-dom').value || null, near = map.zoom() > 8 ? map.center().lng : null;
       try { const r = parseCoords(text, { dom, near }); setParcel(r.pts, 'koordinat', r.k, r.tm && !dom ? `Dilim ${r.dom} alındı. Yer yanlışsa parseli silip dilimi seçin.` : ''); return; }
       catch (err) { $('m-body').querySelector('.warn')?.remove(); return $('m-kod').insertAdjacentHTML('afterend', `<p class="warn">${err.message}</p>`); }
     }
@@ -218,25 +207,25 @@ export async function openMap(host, shape, site, onDone) {
     try {
       const { readDwg } = await import('./dwg-reader.js'), r = await readDwg(await file.arrayBuffer(), 'parsel'); if (!host.contains($('m-map'))) return; note = '';
       if (r.geo) {
-        const near = map.getZoom() > 8 ? map.getCenter().lng : null, all = r.list.map(l => { const q = parseCoords(l.pts.map(p => p.join(' ')).join('\n'), { near }); return { pts: q.pts, k: q.k }; });
+        const near = map.zoom() > 8 ? map.center().lng : null, all = r.list.map(l => { const q = parseCoords(l.pts.map(p => p.join(' ')).join('\n'), { near }); return { pts: q.pts, k: q.k }; });
         if (all.length === 1) return setParcel(all[0].pts, 'koordinat', all[0].k);
         choice = all; draw(); return see(all.flatMap(q => q.pts), 0.1);
       }
-      if (map.getZoom() < 15) throw new Error('Bu çizim ülke koordinatında değil. Önce haritada arsaya yaklaşın, sonra dosyayı yeniden seçin.');
-      const c = map.getCenter(), f = frame({ lat: c.lat, lon: c.lng, rot: 0 }), best = r.list.at(-1), m = [0, 1].map(i => (Math.min(...best.pts.map(p => p[i])) + Math.max(...best.pts.map(p => p[i]))) / 2);
+      if (map.zoom() < 15) throw new Error('Bu çizim ülke koordinatında değil. Önce haritada arsaya yaklaşın, sonra dosyayı yeniden seçin.');
+      const c = map.center(), f = frame({ lat: c.lat, lon: c.lng, rot: 0 }), best = r.list.at(-1), m = [0, 1].map(i => (Math.min(...best.pts.map(p => p[i])) + Math.max(...best.pts.map(p => p[i]))) / 2);
       await setParcel(best.pts.map(p => f.latLon(p[0] - m[0], -(p[1] - m[1]))), 'yerel', 1, 'Çizimde ülke koordinatı yok: koyu yeşil tutamaçla yerine taşıyın, açık yeşille döndürün.' + (r.list.length > 1 ? ` Dosyadaki ${r.list.length} kapalı alandan en büyüğü alındı.` : ''));
     } catch (err) { note = err.message; draw(); }
   };
   function drag(layer, move) {
-    const el = layer.getElement(); let id = null;
+    const el = layer.el; let id = null;
     for (const t of ['mousedown', 'touchstart', 'pointerdown', 'click', 'dblclick']) el.addEventListener(t, e => e.stopPropagation());        // harita kaymasın, "tıklanan yere taşı" çalışmasın
-    el.addEventListener('pointerdown', e => { id = e.pointerId; el.setPointerCapture(id); s.from = null; if (layer === layers.house) move(map.mouseEventToLatLng(e)); });
-    el.addEventListener('pointermove', e => { if (e.pointerId === id) { move(map.mouseEventToLatLng(e)); draw(); } });
+    el.addEventListener('pointerdown', e => { id = e.pointerId; el.setPointerCapture(id); s.from = null; if (layer === layers.house) move(map.at(e)); });
+    el.addEventListener('pointermove', e => { if (e.pointerId === id) { move(map.at(e)); draw(); } });
     for (const t of ['pointerup', 'pointercancel']) el.addEventListener(t, () => { id = null; s.from = null; });
   }
-  map.on('click', e => {
-    if (mode === 'ciz') { pen.push([e.latlng.lat, e.latlng.lng]); return draw(); } if (mode || choice || s.parcel) return;
-    s.lat = e.latlng.lat; s.lon = e.latlng.lng; if (map.getZoom() < 18) map.setView(e.latlng, 19); draw(); });
+  map.onClick(p => {
+    if (mode === 'ciz') { pen.push([p.lat, p.lng]); return draw(); } if (mode || choice || s.parcel) return;
+    s.lat = p.lat; s.lon = p.lng; if (map.zoom() < 18) map.setView([p.lat, p.lng], 19); draw(); });
 
   $('m-rot').oninput = e => { s.rot = +e.target.value; draw(); };
   $('m-deg').onchange = e => { s.rot = ((+e.target.value || 0) % 360 + 360) % 360; draw(); };
