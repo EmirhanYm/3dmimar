@@ -48,7 +48,7 @@ export async function openMap(host, shape, site, onDone) {
   const $ = id => host.querySelector('#' + id), bar = host.querySelector('.map-bar');
   new ResizeObserver(() => { const p = $('m-panel'); if (p) p.style.setProperty('--ust', bar.offsetTop + bar.offsetHeight + 12 + 'px'); }).observe(bar);      // üst çubuk iki satıra kırılınca panel altında kalır
   const map = await createSiteMap($('m-map'), s.lat != null ? [s.lat, s.lon] : [39, 35.2], s.lat != null ? 19 : 6);
-  const sv = document.createElement('button'); sv.textContent = 'Sokak'; sv.title = "Arsanın önündeki sokak, Google Street View fotoğrafıyla"; map.bar.append(sv);
+  const sv = document.createElement('button'); sv.textContent = 'Sokak'; sv.title = 'Arsanın önündeki sokağın fotoğrafı'; map.bar.append(sv);
   sv.onclick = () => {
     const P = s.parcel?.pts, c = map.center(), at = s.lat != null ? [s.lat, s.lon] : P ? [0, 1].map(k => P.reduce((a, p) => a + p[k], 0) / P.length) : map.zoom() >= 16 ? [c.lat, c.lng] : null;
     if (at) openStreetView($('m-map'), ...at); else $('m-tip').textContent = 'Sokağı görmek için önce arsayı bulun ve haritada yaklaşın.';

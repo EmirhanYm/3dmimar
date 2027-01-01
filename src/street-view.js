@@ -1,8 +1,10 @@
-// Google Street View: arsanın önündeki yoldan arsaya bakan gerçek sokak fotoğrafı. Yalnızca düğmeye basınca Google'a konum gider.
+// Sokak görünümü: arsanın önündeki yoldan arsaya bakan gerçek fotoğraf. Pencere Yandex'i gösterir, yanında Google Haritalar bağlantısı durur:
+// ikisinin çektiği sokaklar farklıdır. Konum bu servislere yalnızca düğmeye basınca gider.
 import { frame, loadFeatures } from './geo.js';
 
-// Google'ın "Maps Embed API" anahtarı (ücretsiz, sınırsız). Yalnızca bu siteye ve bu API'ye kısıtlanmalı: sayfada herkes görebilir.
-// Boşken sokak görünümü sayfanın içinde değil, ayrı bir Google Haritalar penceresinde açılır; bunun için anahtar gerekmez.
+// Yandex'in gömülü penceresi anahtar istemez; ücretsiz şartları ticari olmayan, herkese açık siteler içindir. Ticari yayından önce izin alınmalı
+// ya da buraya Google'ın "Maps Embed API" anahtarı yazılmalı (ücretsiz, sınırsız): doluysa pencere Google'ı gösterir.
+// Anahtar yalnızca bu siteye ve bu API'ye kısıtlanmalı: sayfada herkes görebilir.
 const GOOGLE_KEY = '';
 
 /** Arsaya en yakın araç yolundaki nokta ve oradan arsaya bakış yönü. 150 m içinde yol yoksa arsanın kendisi, yönsüz. */
@@ -23,19 +25,17 @@ export async function streetSpot(lat, lon) {
 
 const query = ({ lat, lon, heading }, at, more) => new URLSearchParams({ ...more, [at]: `${lat.toFixed(6)},${lon.toFixed(6)}`, ...(heading == null ? {} : { heading }) });
 export const pageUrl = s => 'https://www.google.com/maps/@?' + query(s, 'viewpoint', { api: 1, map_action: 'pano' });
-export const embedUrl = (s, key = GOOGLE_KEY) => 'https://www.google.com/maps/embed/v1/streetview?' + query(s, 'location', { key, language: 'tr' });
+export const googleUrl = (s, key = GOOGLE_KEY) => 'https://www.google.com/maps/embed/v1/streetview?' + query(s, 'location', { key, language: 'tr' });
+export const yandexUrl = ({ lat, lon, heading }) => { const at = `${lon.toFixed(6)},${lat.toFixed(6)}`; return 'https://yandex.com.tr/map-widget/v1/?' + new URLSearchParams({ l: 'stv,sta', ll: at, z: 17, 'panorama[point]': at, 'panorama[direction]': `${heading ?? 0},0`, 'panorama[span]': '90,50' }); };
 
-/** Sokak görünümünü açar: anahtar varsa host içinde, yoksa ayrı pencerede. Tıklama anında çağrılmalı (yoksa tarayıcı pencereyi engeller). */
+/** Sokak görünümünü host içinde bir pencerede açar. */
 export async function openStreetView(host, lat, lon) {
   host.querySelector('.sv')?.remove();
-  const win = GOOGLE_KEY ? null : window.open('', 'sokak', matchMedia('(pointer:coarse)').matches ? '' : 'popup,width=900,height=640');
   const box = document.createElement('div'); box.className = 'sv';
-  box.innerHTML = '<div class="sv-top"><b>Sokak görünümü</b><a target="_blank" rel="noopener">Google Haritalar\'da aç</a><button aria-label="Sokak görünümünü kapat">✕</button></div><p>Sokak aranıyor…</p>';
+  box.innerHTML = '<div class="sv-top"><b>Sokak görünümü</b><a target="_blank" rel="noopener">Google\'da aç</a><button aria-label="Sokak görünümünü kapat">✕</button></div><p>Sokak aranıyor…</p><small>Pencere boşsa bu sokağın fotoğrafı burada yoktur, Google\'da bakın.</small>';
   box.querySelector('button').onclick = () => box.remove(); host.append(box);
-  const s = await streetSpot(lat, lon), url = pageUrl(s); box.querySelector('a').href = url;
-  const p = box.querySelector('p');
-  if (win) { win.opener = null; win.location.replace(url); p.textContent = 'Sokak ayrı pencerede açıldı. Pencere siyah kalırsa Google bu sokağı çekmemiştir.'; return; }
-  if (!box.isConnected) return;
-  if (!GOOGLE_KEY) { p.textContent = 'Tarayıcı yeni pencereyi engelledi. Yukarıdaki bağlantıya dokunun.'; return; }
-  const i = document.createElement('iframe'); i.title = 'Google sokak görünümü'; i.referrerPolicy = 'strict-origin-when-cross-origin'; i.allowFullscreen = true; i.src = embedUrl(s); p.replaceWith(i);
+  const s = await streetSpot(lat, lon); if (!box.isConnected) return;
+  box.querySelector('a').href = pageUrl(s);
+  const i = document.createElement('iframe'); i.title = 'Sokak görünümü'; i.referrerPolicy = 'strict-origin-when-cross-origin'; i.allowFullscreen = true; i.src = GOOGLE_KEY ? googleUrl(s) : yandexUrl(s);
+  box.querySelector('p').replaceWith(i);
 }
