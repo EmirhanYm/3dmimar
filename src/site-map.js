@@ -91,7 +91,7 @@ export async function createSiteMap(el, center, zoom) {
   map.on('render', () => shapes.forEach(place));             // arazi yüksekliği yüklendikçe de yerleri düzelir
 
   return {
-    gl: map,
+    gl: map, bar,
     polygon: (pts, o) => shape('path', pts, o, true), line: (pts, o) => shape('path', pts, o, false), dot: (p, o) => shape('circle', p, o),
     group() { const all = new Set(); return { add: s => all.add(s), clear() { all.forEach(s => s.remove()); all.clear(); }, each: f => all.forEach(f) }; },
     zoom: () => map.getZoom() + 1, center: () => map.getCenter(),

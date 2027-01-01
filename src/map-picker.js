@@ -1,6 +1,7 @@
 // Harita ekranı: arsa bulunur, parsel sınırı girilir, evin gerçek ölçüsündeki izi üstüne sürüklenip döndürülür.
 import { frame, findPlace, toMerc, loadFeatures } from './geo.js';
 import { createSiteMap } from './site-map.js';
+import { openStreetView } from './street-view.js';
 import { parseCoords, orient, toLocal, clearances, signedArea, inPoly, isSimple, segDist, strip, edgeTypes, violations, defaultSetback, fitHouse, layoutYard, yardOf, EDGE, YARD, YARD_CHOICES } from './parcel.js';
 import { maskRegions, simplifyLoop } from './export-geom.js';
 import { RES } from './analyze.js';
@@ -47,6 +48,11 @@ export async function openMap(host, shape, site, onDone) {
   const $ = id => host.querySelector('#' + id), bar = host.querySelector('.map-bar');
   new ResizeObserver(() => { const p = $('m-panel'); if (p) p.style.setProperty('--ust', bar.offsetTop + bar.offsetHeight + 12 + 'px'); }).observe(bar);      // üst çubuk iki satıra kırılınca panel altında kalır
   const map = await createSiteMap($('m-map'), s.lat != null ? [s.lat, s.lon] : [39, 35.2], s.lat != null ? 19 : 6);
+  const sv = document.createElement('button'); sv.textContent = 'Sokak'; sv.title = "Arsanın önündeki sokak, Google Street View fotoğrafıyla"; map.bar.append(sv);
+  sv.onclick = () => {
+    const P = s.parcel?.pts, c = map.center(), at = s.lat != null ? [s.lat, s.lon] : P ? [0, 1].map(k => P.reduce((a, p) => a + p[k], 0) / P.length) : map.zoom() >= 16 ? [c.lat, c.lng] : null;
+    if (at) openStreetView($('m-map'), ...at); else $('m-tip').textContent = 'Sokağı görmek için önce arsayı bulun ve haritada yaklaşın.';
+  };
 
   let layers = null;
   const at = (x, z) => frame(s).latLon(x, z);
@@ -236,7 +242,7 @@ export async function openMap(host, shape, site, onDone) {
     try {
       const found = await findPlace($('m-q').value); if (no !== asked) return;       // bu arada başka bir yer arandı
       list.textContent = found.length ? '' : 'Bulunamadı. Mahalle ve ilçe adıyla deneyin ya da haritayı kaydırarak arsaya gelin.';
-      const go = p => { list.textContent = ''; map.setView([p.lat, p.lon], p.zoom); };
+      const go = p => { list.textContent = ''; map.setView([p.lat, p.lon], p.zoom); draw(); };
       if (found.length === 1) return go(found[0]);
       for (const p of found) { const b = document.createElement('button'); b.type = 'button'; b.textContent = p.name; b.onclick = () => go(p); list.append(b); }
     } catch (err) { if (no === asked) list.textContent = 'Arama yapılamadı: ' + err.message; }
