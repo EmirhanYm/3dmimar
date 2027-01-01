@@ -8,8 +8,11 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildHouse } from './house3d.js';
 import { RES } from './analyze.js';
+import { bakeRoomLight, useRoomLight, roomLight } from './roomlight.js';
+import { frame as siteFrame, sunAt, dayHours, IMAGERY, OSM_CREDIT } from './geo.js';
+import { buildSite } from './site3d.js';
 
-const EYE = 1.6, WALK = 1.35, RUN = 2.5, R = 0.22;
+const EYE = 1.6, WALK = 1.25, RUN = 2.6, R = 0.22;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
@@ -22,12 +25,18 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     <button id="bTur">Turu başlat</button>
     <span id="v-levels"></span>
     <button id="bCati">Çatı</button>
+    <button id="bArsa" style="display:none">📍 Arsada gör</button>
+    <button id="bZemin" style="display:none">🛰 Uydu görüntüsü</button>
+    ${isTouch ? '' : '<button id="bFoto">📷 Fotoğraf çek</button>'}
   </div>
   <div class="hud" id="v-rooms"></div>
   <div class="hud" id="v-bottom">
-    <div class="panel">☀ Saat <input id="v-time" type="range" min="7" max="19" step="0.1" value="15"><span id="v-tval">15:00</span></div>
+    <div class="panel">☀ Saat <input id="v-time" type="range" min="7" max="19" step="0.1" value="15"><span id="v-tval">15:00</span><input id="v-date" type="date" aria-label="Güneş için tarih" style="display:none"></div>
+    <button id="bDur"></button>
+    <div class="panel" id="v-fovp">Görüş açısı <input id="v-fov" type="range" min="70" max="110" step="1" aria-label="Görüş açısı"><span id="v-fval"></span></div>
     <div class="panel" id="v-help"></div>
   </div>
+  <div id="v-credit"></div>
   <div id="v-joy"><div id="v-knob"></div></div>
   <div id="v-labels"></div>
   <div id="v-cross"></div>
@@ -46,7 +55,8 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   const scene = new THREE.Scene();
   scene.fog = new THREE.Fog(0xcfe0ef, 80, 260);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(brightRoom(), 0.03).texture;
+  const studio = pmrem.fromScene(brightRoom(), 0.03).texture;      // makette ve oda yansıması hazır olana kadar
+  scene.environment = studio;
   const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.05, 900);
 
   // gökyüzü: güneşin yerine göre renk değiştiren atmosfer (pencerelerden görünür)
@@ -64,9 +74,11 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     composer.setPixelRatio(renderer.getPixelRatio()); composer.setSize(innerWidth, innerHeight);
     composer.addPass(new RenderPass(scene, camera));
     gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
-    gtao.blendIntensity = 0.75;                     // köşe gölgesinin bir kısmı modellerde ve zeminde zaten hazır
-    gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.6, thickness: 1.2, scale: 1.0, samples: 16 });
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+    // köşe gölgesi yumuşaktır, karenin yarı süresini alır: düşük çözünürlükte hesaplanır, sahne tam çözünürlükte kalır
+    const full = gtao.setSize.bind(gtao); gtao.setSize = (w, h) => full(Math.round(w * 0.7), Math.round(h * 0.7));
+    gtao.blendIntensity = 0.8;                      // köşe gölgesinin bir kısmı modellerde ve zeminde zaten hazır
+    gtao.updateGtaoMaterial({ radius: 0.45, distanceExponent: 1.6, thickness: 1.2, scale: 1.0, samples: 8 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
     // saydam camlar ve gökyüzü gölgelemeye katılmaz (yoksa pencere önlerinde lekeler oluşur)
     const ov = gtao.overrideVisibility.bind(gtao);
     gtao.overrideVisibility = function () { ov(); this.scene.traverse(o => { if (o.userData.noAO || (o.material && o.material.transparent)) o.visible = false; }); };
@@ -76,6 +88,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
 
   const house = buildHouse(model, { light: isTouch });
   scene.add(house.root);
+  bakeRoomLight(house, model.floorHeight); useRoomLight(house.root);
   const { levels, slabs, roof, lamps, colBoxes, floorMeshes, wallMeshes, spots, labels, bounds: bb } = house;
   const N = levels.length, FH = model.floorHeight;
 
@@ -92,19 +105,39 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.025; sun.shadow.radius = 3;
   const TARGET = new THREE.Vector3(bb.cx, 1.5, bb.cz);
   sun.target.position.copy(TARGET); scene.add(sun, sun.target);
+  // gerçek arsada komşuların gölgesi de eve düşer: güneş uzaktan bakar; gölge alanı bakılan yere göre genişler
+  const site = model.site || null, SUN_FAR = site ? 420 : 50;
+  if (site) { sun.shadow.camera.near = 20; sun.shadow.camera.far = 800; sun.shadow.bias = -0.00006; }
+  let shadowSpan = span;
+  function setShadowSpan(s) {
+    if (s === shadowSpan) return; shadowSpan = s;
+    Object.assign(sun.shadow.camera, { left: -s, right: s, top: s, bottom: -s }); sun.shadow.camera.updateProjectionMatrix(); sun.shadow.normalBias = s > span ? 0.05 : 0.025; refreshShadow();
+  }
+  let hour = 15, date = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), north = null;
+  if (site) north = siteFrame(site);
   const SKY_LOW = new THREE.Color(0xf4b98c), SKY_HIGH = new THREE.Color(0x9ccdf2), SUN_LOW = new THREE.Color(0xff9d5c), SUN_HIGH = new THREE.Color(0xfff3e0);
+  // yansıma: bulunulan odanın görüntüsü (pencere ve gök ile); oda değişince kare kare yenilenir, tur takılmaz
+  const room = { key: '', face: -1, rt: new THREE.WebGLCubeRenderTarget(isTouch ? 64 : 128, { type: THREE.HalfFloatType }), env: null };
+  room.cam = new THREE.CubeCamera(0.05, 200, room.rt);
   let dirty = true;                                 // sahnede kamera dışında bir şey değişti: yeniden çiz
   const refreshShadow = () => { renderer.shadowMap.needsUpdate = true; dirty = true; };
   function setTime(h) {
-    refreshShadow();
-    const a = (h - 6) / 14 * Math.PI, el = Math.max(0.1, 1.15 * Math.sin(a));
+    refreshShadow(); hour = h;
+    let a = (h - 6) / 14 * Math.PI, el = Math.max(0.1, 1.15 * Math.sin(a));
     const dir = new THREE.Vector3(Math.cos(a) * Math.cos(el), Math.sin(el), Math.sin(a) * Math.cos(el));
-    sun.position.copy(TARGET).addScaledVector(dir, 50);
+    if (site) {                                      // konum belli: güneş o gün o saatte gerçekten nerede ise orada
+      const s = sunAt(site, date, h); el = Math.max(0.03, s.el);
+      const [x, z] = north.dir(Math.sin(s.az), Math.cos(s.az)); dir.set(x * Math.cos(el), Math.sin(el), z * Math.cos(el));
+    }
+    sun.position.copy(TARGET).addScaledVector(dir, SUN_FAR);
     const k = Math.min(1, Math.max(0, (Math.sin(el) - 0.1) / 0.55));
     sun.color.copy(SUN_LOW).lerp(SUN_HIGH, k); sun.intensity = 2.2 + 1.8 * k;
     sky.material.uniforms.sunPosition.value.copy(dir);
     const skyC = SKY_LOW.clone().lerp(SKY_HIGH, k);
-    hemi.color.copy(skyC).lerp(new THREE.Color(0xffffff), 0.6); hemi.intensity = 0.95 + 0.6 * k;
+    hemi.color.copy(skyC).lerp(new THREE.Color(0xffffff), 0.6); hemi.intensity = 0.55 + 0.35 * k;
+    // tur: pencereden giren ışığın rengi ve gücü; akşam gün ışığı azalır, lambalar öne çıkar (göz içeriye alıştığından renk nötre yakındır)
+    roomLight.rlSky.value.copy(skyC).lerp(new THREE.Color(0xfffaf2), 0.88).multiplyScalar(2.6 + 1.8 * k); roomLight.rlLampColor.value.set(0xffdcae).multiplyScalar(8 - 4.5 * k);
+    room.key = '';
     scene.fog.color.copy(skyC).lerp(new THREE.Color(0xffffff), 0.45);
     const hh = Math.floor(h), mm = Math.round((h - hh) * 60) % 60;
     $('v-tval').textContent = String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
@@ -115,13 +148,21 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   const view = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0 };
   const vel = { x: 0, z: 0 };
   const orbit = { theta: -0.75, phi: 0.95, r: Math.max(18, span * 2.1), auto: true, target: TARGET.clone(), vT: 0, vP: 0 };
-  let mode = 'maket', walkTarget = null, stuckT = 0, bob = 0, bobAmp = 0, shown = N - 1, roofOn = false;
+  let mode = 'maket', walkTarget = null, stuckT = 0, bob = 0, bobAmp = 0, turn = 0, shown = N - 1, roofOn = false, arsa = false;
 
+  // görüş açısı (yatay, derece): kaydırıcı ya da turda fare tekerleği; tarayıcıda hatırlanır
+  const WIDE = 92; let wide = WIDE;
+  try { wide = clamp(parseFloat(localStorage.getItem('gorusAcisi')) || WIDE, 70, 110); } catch (_) {}
+  function setWide(d) {
+    wide = clamp(Math.round(d), 70, 110); $('v-fov').value = wide; $('v-fval').textContent = wide + '°';
+    try { localStorage.setItem('gorusAcisi', wide); } catch (_) {}
+    updateFov();
+  }
   function updateFov() {
     const asp = innerWidth / innerHeight;
     const v = h => 2 * Math.atan(Math.tan(h * Math.PI / 360) / asp) * 180 / Math.PI;
-    // tur: dikey açı ~66° (tavan ve zemin birlikte görünür, oda ferah durur); geniş ekranda yatay açı 100°'yi aşmaz (balık gözü olmasın)
-    camera.fov = mode === 'tour' ? Math.min(asp < 1 ? 80 : 66, v(100)) : clamp(v(60), 42, 72);
+    // tur: açı kullanıcının seçtiği yatay görüş açısıdır; dar ekranda dikey açı da onunla orantılı sınırlanır
+    camera.fov = mode === 'tour' ? Math.min((asp < 1 ? 76 : 64) * wide / WIDE, v(wide)) : clamp(v(60), 42, 72);
     camera.aspect = asp; camera.updateProjectionMatrix();
   }
   const lvlBtns = [];
@@ -136,26 +177,35 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     slabs.forEach((g, i) => (g.visible = tour || i + 1 <= shown));
     roof.visible = tour || (roofOn && shown === N - 1);
     lamps.visible = tour;
+    setShadowSpan(site && !tour ? Math.max(span, arsa ? 80 : span) : tour && outdoors ? 60 : span);
+    roomLight.rlOn.value = tour ? 1 : 0; bounce.intensity = tour ? 0 : 0.12; room.key = '';
+    if (!tour) scene.environment = studio;
     lvlBtns.forEach((b, i) => b.classList.toggle('on', i === shown));
-    $('bCati').classList.toggle('on', roofOn);
+    $('bCati').classList.toggle('on', roofOn); $('bArsa').classList.toggle('on', arsa && !tour); $('bMaket').classList.toggle('on', !arsa && !tour);
   }
   function setHelp() {
     const lk = document.pointerLockElement === renderer.domElement;
-    $('v-help').textContent = mode !== 'tour' ? isTouch ? 'Sürükle: döndür · Çimdik: yakınlaş' : 'Sürükle: döndür · Space + fare: kaydır · Tekerlek: yakınlaş'
+    $('v-help').textContent = mode !== 'tour' ? isTouch ? 'Sürükle: döndür · Çimdik: yakınlaş' : arsa ? 'Sürükle: döndür · Tekerlek: yaklaş / uzaklaş · W A S D: üzerinde uç · Q E: dön' : 'Sürükle: döndür · Space + fare: kaydır · Tekerlek: yakınlaş'
       : isTouch ? 'Joystick: yürü · Sürükle: etrafa bak · Zemine dokun: oraya yürü'
-      : lk ? 'Fare: etrafa bak · W A S D: yürü · Shift: hızlı · Tıkla: nişangâha yürü · Esc: imleci göster'
-      : 'Ekrana tıkla: imleci gizle ve fareyle bak · W A S D: yürü · Shift: hızlı';
+      : lk ? 'Fare: etrafa bak · W A S D: yürü · Shift: hızlı · Tıkla: nişangâha yürü · Tekerlek: görüş açısı · Boşluk: durdur'
+      : 'Tur durdu, düğmeleri kullanabilirsiniz. Sürükle: etrafa bak · Ekrana tıkla ya da Boşluk: devam et';
+    const b = $('bDur'); b.style.display = mode === 'tour' && !isTouch ? '' : 'none';
+    b.textContent = lk ? '⏸ Durdur (Boşluk)' : '▶ Devam et'; b.classList.toggle('on', !lk);
+    $('v-fovp').style.display = mode === 'tour' ? '' : 'none';
   }
+  const topRow = () => { $('v-rooms').style.top = $('v-top').offsetHeight - 9 + 'px'; };      // oda düğmeleri, dar ekranda alt satıra kayan üst düğmelerin altında kalır
   function setMode(m) {
-    mode = m; setPan(false);
-    $('bMaket').classList.toggle('on', m === 'maket'); $('bTur').classList.toggle('on', m === 'tour');
+    mode = m; setPan(false); keys.clear(); if (m === 'tour') arsa = false;
+    // yakın düzlem dışarıdan bakışta uzaklaşır: yüzlerce metredeki yüzeyler birbirine karışmasın
+    camera.near = m === 'tour' ? 0.05 : 0.5;
+    $('bTur').classList.toggle('on', m === 'tour');
     $('v-rooms').style.display = m === 'tour' ? 'flex' : 'none';
-    $('v-levels').style.display = $('bCati').style.display = m === 'maket' ? '' : 'none';
+    $('v-levels').style.display = $('bCati').style.display = m === 'maket' && !arsa ? '' : 'none';
     $('v-joy').style.display = (m === 'tour' && isTouch) ? 'block' : 'none';
     if (m !== 'tour' && document.pointerLockElement === renderer.domElement) document.exitPointerLock();
     setHelp();
     cursor.visible = false;
-    applyVisibility(); updateFov();
+    applyVisibility(); updateFov(); topRow();
   }
   // giriş noktası engelliyse en yakın boş noktayı bul
   function freeNear(x, z, y) {
@@ -197,7 +247,9 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
       view.yaw = view.tYaw = bv.yaw; view.pitch = view.tPitch = -0.08;
       return;
     }
-    const [x, z] = freeNear(s.p[0], s.p[1], s.y);
+    let [x, z] = freeNear(s.p[0], s.p[1], s.y);
+    // evin önü: karşıda bina varsa eve yaklaşılır
+    if (s.back) for (let d = s.back[2]; d >= 2; d -= 0.5) { const px = s.p[0] - s.back[0] * d, pz = s.p[1] - s.back[1] * d; if (isFree(px, pz, s.y)) { x = px; z = pz; break; } }
     player.x = x; player.z = z; player.y = player.fy = s.y;
     vel.x = vel.z = 0; walkTarget = null;
     const dx = s.t[0] - x, dz = s.t[1] - z;
@@ -213,10 +265,40 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     const b = document.createElement('button'); b.textContent = s.n; b.onclick = () => { teleport(s); setTimeout(lockLook, 260); }; $('v-rooms').appendChild(b);
   }
   const firstSpot = spots.find(s => !s.sep);
-  $('bMaket').onclick = () => { setMode('maket'); orbit.auto = true; orbit.target.copy(TARGET); };
+  // arsada: çatı kapalı, ev gerçek çevresiyle birlikte kuş bakışı
+  function showSite() {
+    arsa = true; roofOn = true; shown = N - 1; setMode('maket');
+    Object.assign(orbit, { r: Math.max(42, span * 3), phi: 1.02, auto: true, vT: 0, vP: 0 }); orbit.target.copy(TARGET);
+  }
+  $('bArsa').onclick = showSite;
+  $('v-date').value = date; $('v-date').onchange = e => { if (e.target.value) { date = e.target.value; dayRange(); } };
+  function dayRange() { const [a, b] = dayHours(site, date), t = $('v-time'); t.min = a; t.max = b; t.value = clamp(hour, a, b); setTime(+t.value); }
+  $('bMaket').onclick = () => { arsa = false; roofOn = false; orbit.r = Math.min(orbit.r, Math.max(18, span * 2.1)); setMode('maket'); orbit.auto = true; orbit.target.copy(TARGET); };
   $('bTur').onclick = () => { if (firstSpot) { teleport(firstSpot); setTimeout(lockLook, 260); } };
   $('bCati').onclick = () => { roofOn = !roofOn; if (roofOn) shown = N - 1; applyVisibility(); };
   $('v-time').oninput = e => setTime(parseFloat(e.target.value));
+  $('v-fov').oninput = e => setWide(parseFloat(e.target.value)); setWide(wide);
+  $('bDur').onclick = () => { $('bDur').blur(); lockLook(); };
+  // fotoğraf: ışığı hesaplayan modül ilk basışta yüklenir; açıkken tur durur, kapanınca kaldığı yerden sürer
+  let photo = null, photoMod = null;
+  async function takePhoto() {
+    if (photo) return;
+    if (document.pointerLockElement) document.exitPointerLock();
+    keys.clear(); walkTarget = null; cursor.visible = false;
+    photo = { close() {} }; host.classList.add('photo-on');
+    const back = () => { photo = null; host.classList.remove('photo-on'); last = performance.now(); dirty = true; };
+    try {
+      photoMod ??= await import('./photo.js');
+      if (!alive) return;
+      const level = mode === 'tour' ? Math.max(0, Math.min(N - 1, Math.round(player.fy / FH))) : null;
+      // hesap sürerken arkada turun son karesi dursun
+      if (mode === 'tour') updateTour(0); else updateOrbit(0);      // kamera son yerine geçsin (tur yeni başlamış olabilir)
+      draw(); const shot = document.createElement('canvas'); shot.width = cv.width; shot.height = cv.height; shot.getContext('2d').drawImage(cv, 0, 0);
+      cullFurniture(true);
+      photo = photoMod.openPhoto({ host, backdrop: shot, house, camera, sun, sky, level, floorHeight: FH, name: (title || 'ev').toLocaleLowerCase('tr').replace(/\s+/g, '-'), onClose: back });
+    } catch (e) { console.error(e); back(); $('v-help').textContent = 'Fotoğraf açılamadı. İnternet bağlantınızı kontrol edin.'; }
+  }
+  if ($('bFoto')) $('bFoto').onclick = takePhoto;
 
   // oda etiketleri
   const labelEls = [];
@@ -228,6 +310,8 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   }
 
   // tıkla-yürü imleci
+  let around = null, outdoors = false;                // gerçek çevre (uydu zemini, komşular) ve kullanıcının dışarıda olup olmadığı
+  const isOutdoors = () => { const L = house.info[0], c = L.cellAt(player.x, player.z); return player.fy < 0.5 && (c < 0 || !!L.f.outside[c]); };
   const cursor = new THREE.Mesh(new THREE.RingGeometry(0.17, 0.22, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: .85, depthWrite: false }));
   cursor.rotation.x = -Math.PI / 2; cursor.visible = false; scene.add(cursor);
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
@@ -244,14 +328,20 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   }
 
   // ── giriş
-  const keys = new Set();
+  const keys = new Set(), FLY = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']), R_MAX = site ? 600 : 90;
   // makette Space basılıyken fare planı kaydırır (AutoCAD'deki pan gibi); orta tuşla sürüklemek de aynı işi yapar
   const pan = { on: false, x: null, y: null };
   const setPan = on => { if (pan.on === on) return; pan.on = on; pan.x = null; renderer.domElement.style.cursor = on ? 'grab' : ''; if (on) { orbit.auto = false; orbit.vT = orbit.vP = 0; } };
   const onKeyDown = e => {
+    if (photo) return;
     if (e.target.closest && e.target.closest('input:not([type=range])')) return;
     if (e.code === 'Space' && mode === 'maket') { e.preventDefault(); if (document.activeElement !== document.body) document.activeElement.blur(); setPan(true); return; }
-    if (!e.target.closest || !e.target.closest('input')) keys.add(e.code);
+    if (e.code === 'Space' && mode === 'tour' && !isTouch) {          // durdur / devam et
+      e.preventDefault(); if (document.activeElement !== document.body) document.activeElement.blur();
+      if (!e.repeat) { if (locked()) document.exitPointerLock(); else lockLook(); }
+      return;
+    }
+    if (!e.target.closest || !e.target.closest('input')) { keys.add(e.code); if (mode === 'maket' && FLY.has(e.code)) { orbit.auto = false; if (e.code.startsWith('Arrow')) e.preventDefault(); } }
   };
   const onKeyUp = e => { keys.delete(e.code); if (e.code === 'Space') { if (pan.on) e.preventDefault(); setPan(false); } };
   const onBlur = () => { keys.clear(); setPan(false); };
@@ -259,7 +349,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   function panBy(dx, dy) {
     const k = 2 * orbit.r * Math.tan(camera.fov * Math.PI / 360) / innerHeight, c = Math.cos(orbit.theta), s = Math.sin(orbit.theta), up = dy * k / Math.max(0.35, Math.cos(orbit.phi));
     orbit.target.x += -dx * k * c - up * -s; orbit.target.z += -dx * k * s - up * c;
-    const m = span + 6; orbit.target.x = clamp(orbit.target.x, TARGET.x - m, TARGET.x + m); orbit.target.z = clamp(orbit.target.z, TARGET.z - m, TARGET.z + m);
+    const m = site ? 300 : span + 6; orbit.target.x = clamp(orbit.target.x, TARGET.x - m, TARGET.x + m); orbit.target.z = clamp(orbit.target.z, TARGET.z - m, TARGET.z + m);
   }
   addEventListener('keydown', onKeyDown); addEventListener('keyup', onKeyUp); addEventListener('blur', onBlur);
   const joy = { x: 0, y: 0, id: null };
@@ -285,29 +375,30 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); }
   });
   // turda fare (oyunlardaki gibi): imleç kilitlenir ve gizlenir, fareyi oynatınca bakış döner, ekran kenarı sınır olmaz.
-  // Tıklama: ekranın ortasındaki nişangâhın gösterdiği yere yürür. Esc: imleç geri gelir (düğmeler için).
-  // Kilit yoksa (Esc sonrası) fare yine tıklamadan bakış döndürür ama imleç görünür; bir tıklama kilidi geri açar.
-  const mouseLook = { edge: 0, inside: false };
+  // Tıklama: ekranın ortasındaki nişangâhın gösterdiği yere yürür. Boşluk ya da Esc turu durdurur: imleç serbest kalır,
+  // bakış fareyi izlemez, düğmeler kullanılır. Ekrana tıklamak, Boşluk ya da "Devam et" sürdürür. Dururken sürükleyerek de bakılabilir.
   const LOOK = 0.0011;                                         // rad / piksel (eskisinin ~yarısı)
   const locked = () => document.pointerLockElement === cv;
-  const lockLook = () => { if (!isTouch && mode === 'tour' && !locked() && cv.requestPointerLock) { try { const r = cv.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (_) {} } };
+  let relock = 0;
+  const lockLook = (again = true) => {
+    clearTimeout(relock);
+    if (isTouch || photo || mode !== 'tour' || locked() || !cv.requestPointerLock) return;
+    // tarayıcı, Esc'den hemen sonra ~1 sn yeniden kilitlemeye izin vermez: bir kez daha denenir
+    const retry = () => { if (again && alive) relock = setTimeout(() => lockLook(false), 1300); };
+    try { const r = cv.requestPointerLock(); if (r && r.catch) r.catch(retry); } catch (_) { retry(); }
+  };
   const onLockChange = () => {
     host.classList.toggle('locked', locked());
-    mouseLook.inside = false; mouseLook.edge = 0; cursor.visible = false;
+    cursor.visible = false;
+    if (!locked()) { keys.clear(); walkTarget = null; }
     if (mode === 'tour' && !isTouch) setHelp();
   };
   document.addEventListener('pointerlockchange', onLockChange);
   cv.addEventListener('pointermove', e => {
     const p = ptrs.get(e.pointerId);
-    if (mode === 'tour' && e.pointerType === 'mouse') {
+    if (mode === 'tour' && locked()) {
       const mx = clamp(e.movementX || 0, -60, 60), my = clamp(e.movementY || 0, -60, 60);
-      if (locked() || mouseLook.inside) { view.tYaw -= mx * LOOK; view.tPitch = clamp(view.tPitch - my * LOOK, -1.15, 1.15); }
-      mouseLook.inside = true;
-      if (locked()) { mouseLook.edge = 0; cursor.visible = false; return; }
-      const r = cv.getBoundingClientRect(), u = (e.clientX - r.left) / r.width, zone = 0.05;
-      mouseLook.edge = u < zone ? (zone - u) / zone : u > 1 - zone ? -(u - (1 - zone)) / zone : 0;
-      if (!p) { const pt = pickFloor(e.clientX, e.clientY); cursor.visible = !!pt; if (pt) cursor.position.set(pt.x, pt.y + 0.012, pt.z); }
-      else { p.x = e.clientX; p.y = e.clientY; cursor.visible = false; }
+      view.tYaw -= mx * LOOK; view.tPitch = clamp(view.tPitch - my * LOOK, -1.15, 1.15); cursor.visible = false;
       return;
     }
     if (mode === 'maket' && pan.on && e.pointerType === 'mouse') {          // Space basılıyken tuşa basmadan da kayar
@@ -318,7 +409,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
     if (mode === 'maket') {
-      if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); orbit.r = clamp(orbit.r * pinch0 / d, 6, 90); pinch0 = d; }
+      if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); orbit.r = clamp(orbit.r * pinch0 / d, 6, R_MAX); pinch0 = d; }
       else { orbit.vT = -dx * 0.006; orbit.vP = -dy * 0.005; orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, 1.5); }
     } else if (ptrs.size === 1) {
       const k = (camera.fov * Math.PI / 180) / innerHeight;       // tut-çek: 1 piksel = 1 piksel
@@ -332,15 +423,14 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     if (!p || mode !== 'tour') return;
     const moved = Math.hypot(e.clientX - p.sx, e.clientY - p.sy), dt = performance.now() - p.t;
     if (moved < 7 && dt < 400) {
-      if (e.pointerType === 'mouse' && !locked()) { lockLook(); return; }          // ilk tıklama: imleci gizle
+      if (e.pointerType === 'mouse' && !locked()) { lockLook(); return; }          // dururken tıklama: devam et
       const cx = locked() ? innerWidth / 2 : e.clientX, cy = locked() ? innerHeight / 2 : e.clientY;
       const pt = pickFloor(cx, cy); if (pt) walkTarget = { x: pt.x, z: pt.z };
     }
   });
   cv.addEventListener('pointercancel', e => ptrs.delete(e.pointerId));
-  cv.addEventListener('pointerleave', () => { cursor.visible = false; mouseLook.inside = false; mouseLook.edge = 0; });
-  addEventListener('blur', () => { mouseLook.inside = false; mouseLook.edge = 0; });
-  cv.addEventListener('wheel', e => { if (mode === 'maket') { orbit.r = clamp(orbit.r * (1 + e.deltaY * 0.001), 6, 90); e.preventDefault(); } }, { passive: false });
+  cv.addEventListener('pointerleave', () => { cursor.visible = false; });
+  cv.addEventListener('wheel', e => { if (mode === 'maket') { orbit.r = clamp(orbit.r * (1 + e.deltaY * 0.001), 6, R_MAX); e.preventDefault(); } else if (!e.ctrlKey) { setWide(wide + Math.sign(e.deltaY) * 2); e.preventDefault(); } }, { passive: false });
 
   // ── hareket ve çarpışma
   function resolve(p) {
@@ -369,18 +459,19 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
       const p = { x: player.x + mx, z: player.z + mz, y: player.fy };
       resolve(p);
       const fy = floorAt(p.x, p.z, player.fy);
+      if (around && around.blocked(p.x, p.z) && !around.blocked(player.x, player.z)) continue;      // komşu binanın içine girilmez
       if (fy !== null) { player.x = p.x; player.z = p.z; player.fy = fy; return; }
     }
   }
-  function isFree(x, z, y) { const p = { x, z, y }; resolve(p); return Math.hypot(p.x - x, p.z - z) < 1e-4 && floorAt(x, z, y) !== null; }
+  function isFree(x, z, y) { const p = { x, z, y }; resolve(p); return Math.hypot(p.x - x, p.z - z) < 1e-4 && floorAt(x, z, y) !== null && !around?.blocked(x, z); }
 
   function updateTour(dt) {
     let f = 0, s = 0;
     if (keys.has('KeyW') || keys.has('ArrowUp')) f += 1; if (keys.has('KeyS') || keys.has('ArrowDown')) f -= 1;
     if (keys.has('KeyD')) s += 1; if (keys.has('KeyA')) s -= 1;
-    if (keys.has('ArrowLeft') || keys.has('KeyQ')) view.tYaw += 1.3 * dt;
-    if (keys.has('ArrowRight') || keys.has('KeyE')) view.tYaw -= 1.3 * dt;
-    if (mouseLook.edge) view.tYaw += mouseLook.edge * mouseLook.edge * Math.sign(mouseLook.edge) * 0.9 * dt;
+    const want = (keys.has('ArrowLeft') || keys.has('KeyQ') ? 1.5 : 0) - (keys.has('ArrowRight') || keys.has('KeyE') ? 1.5 : 0);
+    turn += (want - turn) * (1 - Math.exp(-dt * 12)); view.tYaw += turn * dt;      // tuşla dönüş yumuşak başlar ve biter
+    view.yaw = view.tYaw; view.pitch = view.tPitch;                                // fareyle bakış gecikmesizdir
     f += joy.y; s += joy.x;
     const manual = Math.abs(f) + Math.abs(s) > 0.05;
     if (manual) walkTarget = null;
@@ -389,47 +480,52 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     let dx = 0, dz = 0; const maxSp = fast ? RUN : WALK;
     if (manual) {
       const l = Math.hypot(f, s); if (l > 1) { f /= l; s /= l; }
-      if (f < 0) f *= 0.6;            // geri geri ve yana yürüyüş insanda daha yavaştır
-      s *= 0.7;
+      if (f < 0) f *= 0.8;            // geri geri yürüyüş biraz daha yavaştır
+      s *= 0.9;
       dx = fx * f + rx * s; dz = fz * f + rz * s;
     }
     else if (walkTarget) {
       const ex = walkTarget.x - player.x, ez = walkTarget.z - player.z, d = Math.hypot(ex, ez);
-      if (d < 0.08) walkTarget = null; else { const k = Math.min(1, d / 0.7); dx = ex / d * k; dz = ez / d * k; }
+      if (d < 0.08) walkTarget = null; else { const k = Math.min(1, Math.sqrt(2 * 3 * d) / maxSp); dx = ex / d * k; dz = ez / d * k; }
     }
-    const a = 1 - Math.exp(-dt * ((dx || dz) ? 4.5 : 7));     // ~0.4 s'de hızlanır, ~0.3 s'de durur
-    vel.x += (dx * maxSp - vel.x) * a; vel.z += (dz * maxSp - vel.z) * a;
-    const ox = player.x, oz = player.z;
-    tryMove(vel.x * dt, vel.z * dt);
+    // sabit ivme: ~0.25 s'de yürüme hızına çıkar, ~0.2 s'de durur (kayarak durma yok)
+    const ax = dx * maxSp - vel.x, az = dz * maxSp - vel.z, need = Math.hypot(ax, az), can = ((dx || dz) ? 5 : 6.5) * dt, k = need > can ? can / need : 1;
+    vel.x += ax * k; vel.z += az * k;
+    const ox = player.x, oz = player.z, n = Math.max(1, Math.ceil(dt / 0.025));    // yavaş karede yol küçük parçalarla alınır: duvardan geçilmez
+    for (let i = 0; i < n; i++) tryMove(vel.x * dt / n, vel.z * dt / n);
     const moved = Math.hypot(player.x - ox, player.z - oz);
     if (moved < Math.hypot(vel.x, vel.z) * dt * 0.3) { vel.x *= 0.5; vel.z *= 0.5; }
     if (walkTarget) { if (moved < 0.15 * dt) { stuckT += dt; if (stuckT > 0.35) walkTarget = null; } else stuckT = 0; }
-    // adım: yalnızca çok hafif dikey iniş-çıkış (adım başına bir yumuşak dalga, ~0.7 m adım boyu);
-    // yana yalpalama ve kafa eğme yok. Dururken salınım yumuşakça sönümlenir.
+    // adım: hızla uzayan adım boyu, adım başına bir hafif iniş-çıkış ve iki adımda bir belli belirsiz yana ağırlık verme
     const sp = moved / Math.max(dt, 1e-4);
-    bob = (bob + moved / 0.7 * Math.PI) % (Math.PI * 2);
-    const target = Math.min(1, sp / WALK);
-    bobAmp += (target - bobAmp) * (1 - Math.exp(-dt * 4));
-    const lift = (0.5 - 0.5 * Math.cos(bob * 2)) * 0.009 * bobAmp;     // en fazla 9 mm
-    const sm = 1 - Math.exp(-dt * 16);
-    view.yaw += (view.tYaw - view.yaw) * sm; view.pitch += (view.tPitch - view.pitch) * sm;
+    bob = (bob + moved / (0.35 + 0.25 * Math.max(sp, 0.6)) * Math.PI) % (Math.PI * 2);
+    bobAmp += (Math.min(1.3, sp / WALK) - bobAmp) * (1 - Math.exp(-dt * (sp > 0.05 ? 7 : 12)));
+    if (sp < 0.02 && bobAmp < 0.05) bobAmp = 0;
+    const lift = (0.5 - 0.5 * Math.cos(bob * 2)) * 0.012 * bobAmp, sway = Math.sin(bob) * 0.005 * bobAmp;
+    if (site && isOutdoors() !== outdoors) { outdoors = !outdoors; setShadowSpan(outdoors ? 60 : span); }
     player.y += (player.fy - player.y) * (1 - Math.exp(-dt * 7));
-    camera.position.set(player.x, player.y + EYE - lift, player.z);
+    camera.position.set(player.x + rx * sway, player.y + EYE - lift, player.z + rz * sway);
     camera.rotation.set(view.pitch, view.yaw, 0, 'YXZ');
     if (walkTarget) { cursor.visible = true; cursor.position.set(walkTarget.x, player.fy + 0.012, walkTarget.z); }
   }
   function updateOrbit(dt) {
     if (orbit.auto) orbit.theta += dt * 0.1;
     if (!ptrs.size) { orbit.theta += orbit.vT; orbit.phi = clamp(orbit.phi + orbit.vP, 0.12, 1.5); const k = Math.exp(-dt * 5); orbit.vT *= k; orbit.vP *= k; }
+    if (keys.size) {                                 // klavyeyle uçma: uzaktayken hızlı, yakındayken yavaş
+      const on = (...k) => (k.some(c => keys.has(c)) ? 1 : 0), v = orbit.r * 0.55 * dt / (2 * orbit.r * Math.tan(camera.fov * Math.PI / 360) / innerHeight);
+      const px = on('KeyD', 'ArrowRight') - on('KeyA', 'ArrowLeft'), pz = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown');
+      if (px || pz) panBy(-px * v, pz * v * Math.max(0.35, Math.cos(orbit.phi)));
+      orbit.theta += (on('KeyE') - on('KeyQ')) * dt * 0.9;
+    }
     const { theta, phi, r, target } = orbit;
     target.y = 1.5 + shown * FH * 0.5;
-    camera.position.set(target.x - r * Math.sin(phi) * Math.sin(theta), target.y + r * Math.cos(phi), target.z + r * Math.sin(phi) * Math.cos(theta));
+    camera.position.set(target.x - r * Math.sin(phi) * Math.sin(theta), Math.max(1.2, target.y + r * Math.cos(phi)), target.z + r * Math.sin(phi) * Math.cos(theta));
     camera.lookAt(target);
   }
   const v3 = new THREE.Vector3();
   function updateLabels() {
     for (const L of labelEls) {
-      if (mode !== 'maket' || L.l !== shown) { L.el.style.display = 'none'; continue; }
+      if (mode !== 'maket' || (L.street ? !arsa : arsa || L.l !== shown)) { L.el.style.display = 'none'; continue; }
       v3.copy(L.pos).project(camera);
       if (v3.z > 1) { L.el.style.display = 'none'; continue; }
       L.el.style.display = 'block';
@@ -441,68 +537,118 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
   const blocked = spots.filter(s => !s.sep && !isFree(s.p[0], s.p[1], s.y)).map(s => s.n);
   if (blocked.length) console.warn('Engelli giriş noktaları (yakın boş noktaya kaydırılacak):', blocked.join(', '));
 
-  const onResize = () => { renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); updateFov(); dirty = true; };
+  const onResize = () => { renderer.setSize(innerWidth, innerHeight); if (composer) composer.setSize(innerWidth, innerHeight); updateFov(); topRow(); dirty = true; };
   const draw = () => (composer ? composer.render() : renderer.render(scene, camera));
 
   // turda görünmeyen katın eşyası çizilmez (merdivendeyken iki kat da görünür); gölge tüm eşyayla hesaplanır
-  function cullFurniture() {
-    const all = mode !== 'tour' || renderer.shadowMap.needsUpdate;
+  function cullFurniture(all = mode !== 'tour' || renderer.shadowMap.needsUpdate) {
     levels.forEach((g, i) => { const fg = g.userData.furn; if (fg) fg.visible = all || Math.abs(player.y - i * FH) < FH * 0.9; });
   }
-  // yalnızca görüntü değişince çiz: duran ekranda telefon ısınmaz, pil harcanmaz
+  function updateReflection() {
+    if (mode !== 'tour') return;
+    const li = Math.max(0, Math.min(N - 1, Math.round(player.fy / FH))), L = house.info[li], c = L.cellAt(player.x, player.z), id = c < 0 ? -1 : L.f.roomId[c], key = li + '|' + id;
+    if (key !== room.key && room.face < 0) {
+      const lamp = house.lampSpots.find(l => l.l === li && l.room === id);
+      room.key = key; room.face = 0; room.cam.position.set(lamp ? lamp.x : player.x, li * FH + 1.5, lamp ? lamp.z : player.z); room.cam.updateMatrixWorld(true);
+      if (room.cam.coordinateSystem !== renderer.coordinateSystem) { room.cam.coordinateSystem = renderer.coordinateSystem; room.cam.updateCoordinateSystem(); }
+    }
+    if (room.face < 0) return;
+    const cur = cursor.visible; cursor.visible = false;
+    renderer.setRenderTarget(room.rt, room.face); renderer.clear(); renderer.render(scene, room.cam.children[room.face]); renderer.setRenderTarget(null);
+    cursor.visible = cur;
+    if (++room.face < 6) return;
+    const next = pmrem.fromCubemap(room.rt.texture); scene.environment = next.texture; room.env?.dispose(); room.env = next; room.face = -1; dirty = true;
+  }
+  // yalnızca görüntü değişince çiz: duran ekranda telefon ısınmaz, pil harcanmaz (2: bakış değişti, 1: yalnızca sahne)
   const seen = new Float64Array(12);
   function changed() {
     const c = camera, now = [c.position.x, c.position.y, c.position.z, c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w, c.fov, c.aspect, +cursor.visible, cursor.position.x, cursor.position.z];
-    let diff = dirty; dirty = false;
-    for (let i = 0; i < 12; i++) if (Math.abs(now[i] - seen[i]) > 1e-5) { diff = true; seen[i] = now[i]; }
+    let diff = dirty ? 1 : 0; dirty = false;
+    for (let i = 0; i < 12; i++) if (Math.abs(now[i] - seen[i]) > 1e-5) { diff = 2; seen[i] = now[i]; }
     return diff;
   }
-  // çözünürlüğü cihazın hızına uydur: kare süresi uzarsa düşür, rahatsa geri yükselt
-  const speed = { pr: maxPR, cap: maxPR, sum: 0, n: 0, good: 0, warm: 20 };
-  function setPR(pr) {
-    speed.pr = pr; renderer.setPixelRatio(pr);
-    if (composer) composer.setPixelRatio(pr);
-    dirty = true;
+  // Hareket ederken akıcılık, dururken görüntü önce gelir: cihaz yetişemiyorsa hareketli karelerde önce köşe gölgesi,
+  // sonra çözünürlük düşer; bakış durunca tek kare tam kalitede çizilir.
+  const speed = { pr: maxPR, ao: true, retry: 1, sum: 0, n: 0, good: 0, warm: 6, sharp: true };
+  function quality(sharp) {
+    speed.sharp = sharp; const pr = sharp ? maxPR : speed.pr;
+    if (gtao) gtao.enabled = sharp || speed.ao;
+    if (Math.abs(renderer.getPixelRatio() - pr) > 1e-3) { renderer.setPixelRatio(pr); if (composer) composer.setPixelRatio(pr); }
   }
   function adapt(ms) {
     if (ms > 250) { speed.sum = speed.n = 0; return; }      // sekme arka plandaydı
-    if (speed.warm > 0) { speed.warm--; return; }           // ilk kareler hazırlık yüzünden yavaştır
+    if (speed.warm > 0) { speed.warm--; return; }           // hazırlık ve kalite değişimi kareleri sayılmaz
     speed.sum += ms;
-    if (++speed.n < 24) return;
+    if (++speed.n < 24 && !(speed.n >= 6 && speed.sum > speed.n * 40)) return;
     const avg = speed.sum / speed.n; speed.sum = speed.n = 0;
-    if (avg > 24 && speed.pr > 0.8) { speed.cap = speed.pr * 0.93; speed.good = 0; setPR(Math.max(0.8, speed.pr * 0.85)); }
-    else if (avg < 18 && speed.pr < maxPR) {
-      speed.good++;
-      if (speed.pr < speed.cap - 0.01) { if (speed.good >= 5) { speed.good = 0; setPR(Math.min(speed.cap, speed.pr * 1.08)); } }
-      else if (speed.good >= 25) speed.cap = Math.min(maxPR, speed.cap * 1.15);      // uzun süre rahatsa sınırı yeniden dene
-    }
-    else speed.good = 0;
+    if (avg > 29) {
+      speed.good = 0;
+      if (gtao && speed.ao) speed.ao = false; else if (speed.pr > 0.65) speed.pr = Math.max(0.65, speed.pr * clamp(Math.sqrt(26 / avg), 0.7, 0.95)); else return;
+    } else if (avg < 20 && ++speed.good >= 5) {
+      speed.good = 0;
+      if (speed.pr < maxPR) speed.pr = Math.min(maxPR, speed.pr * 1.08); else if (!speed.ao && speed.retry-- > 0) speed.ao = true; else return;
+    } else return;
+    speed.warm = 2; quality(false);
   }
   addEventListener('resize', onResize);
-  let last = performance.now(), raf = 0, alive = true, drew = false;
+  // ekran kartı sürücüsü çizimi düşürürse (uyku, sürücü güncellemesi, aşırı yük) sahne baştan kurulur
+  renderer.domElement.addEventListener('webglcontextrestored', () => { if (alive) setTimeout(() => alive && api.onLost?.(), 0); });
+  let last = performance.now(), raf = 0, alive = true, drew = false, still = 0;
   function frame(t) {
     if (!alive) return;
-    const gap = t - last, dt = Math.min(0.05, gap / 1000); last = t;
+    if (photo) { raf = requestAnimationFrame(frame); return; }
+    const gap = t - last, dt = Math.min(0.12, gap / 1000); last = t;
     if (mode === 'tour') updateTour(dt); else updateOrbit(dt);
-    // iki ardışık çizim arasındaki süre ölçülür; duran ekranın boş kareleri sayılmaz
-    if (changed()) { if (drew) adapt(gap); cullFurniture(); updateLabels(); draw(); drew = true; } else drew = false;
+    updateReflection();
+    const ch = changed();
+    if (ch === 2) still = 0; else still += gap;
+    const settle = !speed.sharp && still > 160;
+    if (ch === 2 && speed.sharp) { quality(false); speed.warm = Math.max(speed.warm, 2); }
+    if (settle) quality(true);
+    // iki ardışık hareketli çizim arasındaki süre ölçülür; duran ekranın boş kareleri sayılmaz
+    if (ch || settle) { if (drew && ch === 2) adapt(gap); cullFurniture(); updateLabels(); draw(); drew = ch === 2; } else drew = false;
     raf = requestAnimationFrame(frame);
   }
   setTime(15); setMode('maket');
+  if (site) {
+    const say = t => { $('v-credit').textContent = t; };
+    $('bArsa').style.display = $('v-date').style.display = '';
+    camera.far = 9000; sky.scale.setScalar(12000); scene.fog.near = 750; scene.fog.far = 3000;
+    dayRange(); showSite(); say('Harita yükleniyor…');
+    let kind = 'harita', note = '';
+    const credit = () => say((kind === 'uydu' ? IMAGERY.credit + ' · ' : '') + OSM_CREDIT + note);
+    const swap = $('bZemin').onclick = async () => {
+      const b = $('bZemin'), next = kind === 'uydu' ? 'harita' : 'uydu'; b.disabled = true; say('Zemin hazırlanıyor…');
+      const known = around.ground.length;
+      try { await around.setGround(next); kind = next; note = ''; const add = around.ground.slice(known); floorMeshes.push(...add); rayTargets.push(...add); } catch (e) { console.warn('Uydu görüntüsü:', e); note = ' · Uydu görüntüsü alınamadı'; }
+      if (!alive) return; b.disabled = false; b.textContent = kind === 'uydu' ? '🗺 Haritaya dön' : '🛰 Uydu görüntüsü'; credit(); refreshShadow();
+    };
+    (async () => {
+      try {
+        around = await buildSite(house, site, studio, { light: isTouch }); if (!alive) { around.dispose(); return; }
+        house.out.add(around.group); floorMeshes.push(...around.ground); rayTargets.push(...around.ground);
+        if (!around.count) note = ' · Bu bölgede kayıtlı komşu bina yok';
+        if (around.tallest > 7 && orbit.auto && arsa) { orbit.phi = 0.62; orbit.r = Math.max(orbit.r, 40 + around.tallest * 1.6); }      // yüksek komşular evi kapatmasın: daha tepeden bak
+        for (const q of around.streets) { const el = document.createElement('div'); el.className = 'label street'; el.textContent = q.n; $('v-labels').appendChild(el); labelEls.push({ el, street: true, pos: new THREE.Vector3(q.x, 0.2, q.z) }); }
+        $('bZemin').style.display = ''; topRow(); refreshShadow(); await swap();       // açılışta uydu; alınamazsa harita zemini kalır
+      } catch (e) { console.warn('Çevre kurulamadı:', e); if (alive) say('Harita alınamadı; ev çimenlikte gösteriliyor.'); }
+    })();
+  }
   raf = requestAnimationFrame(frame);
 
   const api = {
     house, scene, camera, renderer, player, view, vel, orbit, spots, teleport, setMode, floorAt, tryMove, isFree, updateTour, pickFloor, keys, draw, setTime, gtao, speed,
-    get mode() { return mode; }, set walkTarget(v) { walkTarget = v; },
-    onBack: null,
+    takePhoto, get photo() { return photo; }, get mode() { return mode; }, set walkTarget(v) { walkTarget = v; },
+    onBack: null, onLost: null, showSite, get around() { return around; },
     dispose() {
-      alive = false; cancelAnimationFrame(raf);
+      alive = false; cancelAnimationFrame(raf); clearTimeout(relock);
+      photo?.close(); photoMod?.disposePhoto(); around?.dispose();
       document.removeEventListener('pointerlockchange', onLockChange);
       if (document.pointerLockElement === cv) document.exitPointerLock();
       removeEventListener('keydown', onKeyDown); removeEventListener('keyup', onKeyUp); removeEventListener('blur', onBlur); removeEventListener('resize', onResize);
       scene.traverse(o => { if (o.geometry) o.geometry.dispose(); });
       if (composer) { composer.renderTarget1.dispose(); composer.renderTarget2.dispose(); gtao.dispose(); }
-      renderer.dispose(); pmrem.dispose(); host.innerHTML = '';
+      room.env?.dispose(); room.rt.dispose(); pmrem.dispose(); renderer.dispose(); host.innerHTML = '';
     }
   };
   $('bBack').onclick = () => api.onBack && api.onBack();

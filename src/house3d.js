@@ -3,29 +3,84 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RES, maskRects } from './analyze.js';
-import { MAT, FLOOR, FLOOR_TILE } from './materials.js';
+import { MAT, FLOOR, TILE, CLAD, roofTile } from './materials.js';
+import { buildRoof } from './roof.js';
 import { furnishFloor } from './furniture.js';
 import { put, mergeStatic } from './parts.js';
 import { buildStair, buildVoidRail } from './stairs.js';
 
-const EXTERIOR = /teras|balkon|bah[çc]e|veranda|avlu/iu;
+export const EXTERIOR = /teras|balkon|bah[çc]e|veranda|avlu/iu;
+const paints = new Map();                              // boya rengi → duvar malzemesi
+const paintMat = hex => {
+  if (!hex) return MAT.wall;
+  if (!paints.has(hex)) { const m = MAT.wall.clone(); m.userData = {}; m.color.set(hex); m.name = 'boya ' + hex; paints.set(hex, m); }
+  return paints.get(hex);
+};
 
 /** light: telefon için hafif ağaçlar */
 export function buildHouse(model, { light = false } = {}) {
   const { floors, floorHeight: FH, clearHeight: H } = model;
+  const paint = model.paint || {}, outside = { cephe: 'boya', cati: 'duz', ...model.outside };
+  const faceMat = li => (outside.cephe === 'boya' || (outside.cephe === 'tas-zemin' && li > 0) ? paintMat(paint.facade) : CLAD[outside.cephe.split('-')[0]]());
   const root = new THREE.Group();
   const levels = floors.map(() => new THREE.Group());
   const slabs = floors.map(() => new THREE.Group());   // i. katın tavanı / bir üst katın döşemesi
   const roof = new THREE.Group(), out = new THREE.Group(), lamps = new THREE.Group();
   levels.forEach(g => root.add(g)); slabs.forEach(g => root.add(g)); root.add(roof, out, lamps);
   const colBoxes = [], floorMeshes = [], wallMeshes = [];
+  const portals = [], lampSpots = [];                  // gün ışığının girdiği boşluklar (köşe + iki kenar) ve tavan lambaları
 
   // ── birleştirilmiş kutu çizimi (malzeme başına tek mesh)
   const makeBatch = () => new Map();
+  const size = mat => mat.userData.tile || TILE.wall;
   const addBox = (batch, mat, x1, y1, z1, x2, y2, z2) => {
     if (x2 - x1 < 1e-4 || y2 - y1 < 1e-4 || z2 - z1 < 1e-4) return;
     const g = new THREE.BoxGeometry(x2 - x1, y2 - y1, z2 - z1); g.translate((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
+    if (mat.normalMap) {                                // sıva dokusu dünya ölçüsünde: parçalar arasında kesilmez
+      const p = g.attributes.position, nr = g.attributes.normal, uv = g.attributes.uv;
+      for (let k = 0; k < uv.count; k++) { const side = Math.abs(nr.getX(k)) > 0.5, flat = Math.abs(nr.getY(k)) > 0.5; uv.setXY(k, (side ? p.getZ(k) : p.getX(k)) / size(mat), (flat ? p.getZ(k) : p.getY(k)) / size(mat)); }
+    }
     if (!batch.has(mat)) batch.set(mat, []); batch.get(mat).push(g);
+  };
+  // Boyalı duvar kutusu: her yüz, hemen önündeki odanın (dışarıda cephenin) rengine göre parçalara ayrılır.
+  const quad = (batch, mat, p, n) => {                  // p: dört köşe, n'ye dışarıdan bakınca saat yönünün tersine
+    const g = new THREE.BufferGeometry(), side = Math.abs(n[0]) > 0.5, flat = Math.abs(n[1]) > 0.5;
+    g.setAttribute('position', new THREE.Float32BufferAttribute(p.flat(), 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute([...n, ...n, ...n, ...n], 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(p.flatMap(v => [(side ? v[2] : v[0]) / size(mat), (flat ? v[2] : v[1]) / size(mat)]), 2));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    if (!batch.has(mat)) batch.set(mat, []); batch.get(mat).push(g);
+  };
+  const FACE = 'cephe';                                 // dışarıya bakan yüz: malzemesi kata göre faceMat'tan gelir
+  const painted = !!(outside.cephe !== 'boya' || paint.walls || paint.facade || floors.some(f => f.rooms.some(r => r.paint)));
+  const colorAt = (L, x, z, nx, nz) => {                // yüzün önündeki ilk belli hücre: oda, teras ya da dışarısı
+    for (let k = 0; k < 8; k++) {
+      const c = L.cellAt(x + nx * RES * (k + 0.5), z + nz * RES * (k + 0.5));
+      if (c < 0 || L.f.outside[c]) return FACE;
+      if (L.f.wall[c]) break;
+      const r = L.f.roomId[c]; if (r >= 0) return L.exteriorRoom[r] ? FACE : L.f.rooms[r].paint || paint.walls;
+    }
+    return paint.walls;
+  };
+  const addWall = (batch, L, x1, y1, z1, x2, y2, z2, base = null) => {   // base: rengi yalnızca dış yüzde değişen parçalar (döşeme kenarı)
+    const plain = base || MAT.wall;
+    if (!painted) return addBox(batch, plain, x1, y1, z1, x2, y2, z2);
+    if (x2 - x1 < 1e-4 || y2 - y1 < 1e-4 || z2 - z1 < 1e-4) return;
+    quad(batch, plain, [[x1, y2, z1], [x1, y2, z2], [x2, y2, z2], [x2, y2, z1]], [0, 1, 0]);
+    quad(batch, plain, [[x1, y1, z2], [x1, y1, z1], [x2, y1, z1], [x2, y1, z2]], [0, -1, 0]);
+    for (const [nx, nz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const [a, b] = nx ? [z1, z2] : [x1, x2], at = nx > 0 ? x2 : nx < 0 ? x1 : nz > 0 ? z2 : z1, n = Math.max(1, Math.round((b - a) / RES));
+      const col = k => { const u = a + (k + 0.5) * (b - a) / n, c = nx ? colorAt(L, at, u, nx, nz) : colorAt(L, u, at, nx, nz); return base ? (c === FACE ? c : null) : c; };
+      for (let k = 0; k < n;) {
+        const c = col(k); let e = k + 1; while (e < n && col(e) === c) e++;
+        const u = a + k * (b - a) / n, v = a + e * (b - a) / n, m = c === FACE ? faceMat(L.li) : c ? paintMat(c) : plain;
+        if (nx > 0) quad(batch, m, [[at, y1, v], [at, y1, u], [at, y2, u], [at, y2, v]], [1, 0, 0]);
+        else if (nx < 0) quad(batch, m, [[at, y1, u], [at, y1, v], [at, y2, v], [at, y2, u]], [-1, 0, 0]);
+        else if (nz > 0) quad(batch, m, [[u, y1, at], [v, y1, at], [v, y2, at], [u, y2, at]], [0, 0, 1]);
+        else quad(batch, m, [[v, y1, at], [u, y1, at], [u, y2, at], [v, y2, at]], [0, 0, -1]);
+        k = e;
+      }
+    }
   };
   const flush = (batch, group, { cast = true, receive = true, list = null } = {}) => {
     for (const [mat, geos] of batch) {
@@ -121,14 +176,17 @@ export function buildHouse(model, { light = false } = {}) {
     L.full = full; L.para = para;
     for (const r of maskRects(W, Hh, i => full[i])) {
       const x1 = wx(r.x0), x2 = wx(r.x1 + 1), z1 = wz(r.y0), z2 = wz(r.y1 + 1);
-      addBox(wallBatch, MAT.wall, x1, y0, z1, x2, y0 + H, z2);
-      addBox(batch, MAT.skirt, x1 - 0.012, y0, z1 - 0.012, x2 + 0.012, y0 + 0.08, z2 + 0.012);
+      addWall(wallBatch, L, x1, y0, z1, x2, y0 + H, z2);
+      // süpürgelik yalnızca içeride: dışarıya ya da terasa bakan yüzde duvarın içinde kalır
+      const open = (x, z, nx, nz) => { const c = L.cellAt(x + nx * RES / 2, z + nz * RES / 2); return c < 0 || !!f.outside[c] || isExt(c); };
+      const lip = (nx, nz) => { for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) if (!open(nx ? (nx > 0 ? x2 : x1) : x1 + (x2 - x1) * t, nz ? (nz > 0 ? z2 : z1) : z1 + (z2 - z1) * t, nx, nz)) return 0.012; return -0.002; };
+      addBox(batch, MAT.skirt, x1 - lip(-1, 0), y0, z1 - lip(0, -1), x2 + lip(1, 0), y0 + 0.08, z2 + lip(0, 1));
       colBoxes.push({ x1, x2, z1, z2, y1: y0, y2: y0 + H });
     }
     for (const r of maskRects(W, Hh, i => para[i])) {
       const x1 = wx(r.x0), x2 = wx(r.x1 + 1), z1 = wz(r.y0), z2 = wz(r.y1 + 1);
       if (li === 0) { addBox(batch, MAT.sill, x1, y0, z1, x2, y0 + 0.06, z2); continue; }   // zeminde bordür
-      addBox(batch, MAT.wall, x1, y0, z1, x2, y0 + 0.12, z2);
+      addWall(batch, L, x1, y0, z1, x2, y0 + 0.12, z2);
       addBox(batch, MAT.glass, x1 + (x2 - x1) * 0.3, y0 + 0.12, z1 + (z2 - z1) * 0.3, x2 - (x2 - x1) * 0.3, y0 + 1.0, z2 - (z2 - z1) * 0.3);
       addBox(batch, MAT.frame, x1, y0 + 1.0, z1, x2, y0 + 1.04, z2);
       colBoxes.push({ x1, x2, z1, z2, y1: y0, y2: y0 + 1.04 });
@@ -140,18 +198,23 @@ export function buildHouse(model, { light = false } = {}) {
       const ax = o.axis === 'x';
       const U = (u1, u2, n1, n2, ya, yb, mat, b = batch) => ax ? addBox(b, mat, Math.min(u1, u2), y0 + ya, Math.min(n1, n2), Math.max(u1, u2), y0 + yb, Math.max(n1, n2))
                                                               : addBox(b, mat, Math.min(n1, n2), y0 + ya, Math.min(u1, u2), Math.max(n1, n2), y0 + yb, Math.max(u1, u2));
+      const wall = (ya, yb) => addWall(wallBatch, L, x1, y0 + ya, z1, x2, y0 + yb, z2);
       const a = ax ? x1 : z1, b = ax ? x2 : z2, n1 = ax ? z1 : x1, n2 = ax ? z2 : x2, c = (n1 + n2) / 2, t = n2 - n1;
       const col = (u1, u2, m1, m2, yb) => colBoxes.push(ax ? { x1: Math.min(u1, u2), x2: Math.max(u1, u2), z1: Math.min(m1, m2), z2: Math.max(m1, m2), y1: y0, y2: y0 + yb }
                                                          : { x1: Math.min(m1, m2), x2: Math.max(m1, m2), z1: Math.min(u1, u2), z2: Math.max(u1, u2), y1: y0, y2: y0 + yb });
-      if (o.kind === 'pass') continue;
       // boşluğun ortası (duvar boyunca m, duvara dik n) ve doğramanın iç mekâna bakan yönü
       const P = (n, m = (a + b) / 2) => (ax ? { x: m, z: n } : { x: n, z: m });
       const isOut = n => { const q = P(n), i = L.cellAt(q.x, q.z); return i < 0 || !!f.outside[i] || isExt(i); };
       const inward = (ax ? 0 : Math.PI / 2) + (isOut(n2 + 0.15) ? Math.PI : 0);
-      const head = o.kind === 'door' ? o.height : o.sill + o.height;
-      if (head < H - 0.01) U(a, b, n1, n2, head, H, MAT.wall, wallBatch);
+      const head = o.kind === 'pass' ? H : o.kind === 'door' ? o.height : o.sill + o.height;
+      if (isOut(n1 - 0.15) !== isOut(n2 + 0.15)) {
+        const y = o.kind === 'window' ? o.sill : 0;
+        portals.push({ l: li, p: ax ? [a, y0 + y, c] : [c, y0 + y, a], u: ax ? [b - a, 0, 0] : [0, 0, b - a], v: [0, head - y, 0] });
+      }
+      if (o.kind === 'pass') continue;
+      if (head < H - 0.01) wall(head, H);
       if (o.kind === 'window' && o.sill > 0) {
-        U(a, b, n1, n2, 0, o.sill, MAT.wall, wallBatch); col(a, b, n1, n2, o.sill);
+        wall(0, o.sill); col(a, b, n1, n2, o.sill);
         put(fixtures, b - a > 1.1 ? 'pencere' : 'pencere_tek', { ...P(c), y: y0 + o.sill, rot: inward, w: b - a, h: o.height });
         U(a - 0.04, b + 0.04, n1 - 0.05, n2 + 0.05, o.sill - 0.03, o.sill, MAT.sill);       // denizlik
         col(a, b, c - 0.02, c + 0.02, head);
@@ -194,7 +257,7 @@ export function buildHouse(model, { light = false } = {}) {
       for (const r of maskRects(W, Hh, i => L.isFloor(i) && kindOf(i) === kind)) {
         const x1 = wx(r.x0), x2 = wx(r.x1 + 1), z1 = wz(r.y0), z2 = wz(r.y1 + 1);
         const geo = new THREE.PlaneGeometry(x2 - x1, z2 - z1); geo.rotateX(-Math.PI / 2); geo.translate((x1 + x2) / 2, 0, (z1 + z2) / 2);
-        const p = geo.attributes.position, uv = geo.attributes.uv, sc = FLOOR_TILE[kind];
+        const p = geo.attributes.position, uv = geo.attributes.uv, sc = TILE[kind];
         for (let k = 0; k < uv.count; k++) uv.setXY(k, p.getX(k) / sc, -p.getZ(k) / sc);
         const uv1 = new Float32Array(uv.count * 2);
         for (let k = 0; k < uv.count; k++) { uv1[k * 2] = (p.getX(k) - L.X0) / (W * RES); uv1[k * 2 + 1] = (p.getZ(k) - L.Z0) / (Hh * RES); }
@@ -215,6 +278,7 @@ export function buildHouse(model, { light = false } = {}) {
       let sx = 0, sz = 0; for (const i of r.cells) { sx += i % W; sz += (i / W) | 0; }
       const lx = wx(sx / r.cells.length + 0.5), lz = wz(sz / r.cells.length + 0.5);
       put(lamps, 'tavan_lamba', { x: lx, y: y0 + H - 0.07, z: lz });
+      lampSpots.push({ x: lx, y: y0 + H - 0.075, z: lz, l: li, room: r.id });
     }
 
     // ── mobilya (planın tefriş katmanından)
@@ -232,7 +296,7 @@ export function buildHouse(model, { light = false } = {}) {
     if (up) {
       // üst katın kapladığı her yer (merdiven boşluğu hariç) döşeme
       for (const r of maskRects(up.W, up.Hh, i => !up.f.outside[i] && !up.isStair(i))) {
-        addBox(sb, MAT.slab, up.wx(r.x0), y0 + H, up.wz(r.y0), up.wx(r.x1 + 1), up.y0, up.wz(r.y1 + 1));
+        addWall(sb, up, up.wx(r.x0), y0 + H, up.wz(r.y0), up.wx(r.x1 + 1), up.y0, up.wz(r.y1 + 1), MAT.slab);
       }
       flush(sb, slabs[li]);
       buildVoidRail({ L, up, group: levels[li + 1], colBoxes, mats: MAT });
@@ -244,10 +308,14 @@ export function buildHouse(model, { light = false } = {}) {
       return k >= 0 && !up.f.outside[k];
     };
     const roofCell = new Uint8Array(W * Hh);
-    for (let i = 0; i < W * Hh; i++) roofCell[i] = !f.outside[i] && !L.isExt(i) && !covered(i) ? 1 : 0;
-    // dış duvar hücreleri teras korkuluğu değilse çatıya dahil
+    for (let i = 0; i < W * Hh; i++) roofCell[i] = !f.outside[i] && !L.isExt(i) && !L.para[i] && !covered(i) ? 1 : 0;
     const rf = makeBatch(), ry = y0 + H;
-    for (const r of maskRects(W, Hh, i => roofCell[i])) addBox(rf, MAT.slab, wx(r.x0), ry, wz(r.y0), wx(r.x1 + 1), ry + 0.3, wz(r.y1 + 1));
+    for (const r of maskRects(W, Hh, i => roofCell[i])) addWall(rf, L, wx(r.x0), ry, wz(r.y0), wx(r.x1 + 1), ry + 0.3, wz(r.y1 + 1), MAT.slab);
+    if (!up && outside.cati !== 'duz') {
+      flush(rf, roof);
+      buildRoof({ bounds: f.footprintBB, cell: (x, z) => { const i = L.cellAt(x, z); return i >= 0 && !!roofCell[i]; }, y: ry + 0.3, kind: outside.cati, tile: roofTile(outside.kiremit), face: faceMat(li), group: roof });
+      mergeStatic(roof); continue;
+    }
     const ring = Math.round(0.15 / RES);
     const edge = new Uint8Array(W * Hh);
     for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) {
@@ -256,23 +324,23 @@ export function buildHouse(model, { light = false } = {}) {
         const x = i + dx, y = j + dy; if (x < 0 || y < 0 || x >= W || y >= Hh || !roofCell[y * W + x]) { edge[c] = 1; break; }
       }
     }
-    for (const r of maskRects(W, Hh, i => edge[i])) addBox(rf, MAT.wall, wx(r.x0), ry + 0.3, wz(r.y0), wx(r.x1 + 1), ry + 0.7, wz(r.y1 + 1));
+    for (const r of maskRects(W, Hh, i => edge[i])) addBox(rf, faceMat(li), wx(r.x0), ry + 0.3, wz(r.y0), wx(r.x1 + 1), ry + 0.7, wz(r.y1 + 1));
     for (const r of maskRects(W, Hh, i => roofCell[i] && !edge[i])) addBox(rf, MAT.roofTop, wx(r.x0), ry + 0.3, wz(r.y0), wx(r.x1 + 1), ry + 0.32, wz(r.y1 + 1));
     flush(rf, roof);
   }
 
   // ── çevre
   const bb = bounds(info, FH, floors.length);
+  let grass;
   {
-    const grass = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), MAT.grass); grass.rotation.x = -Math.PI / 2; grass.position.set(bb.cx, -0.02, bb.cz);
+    grass = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), MAT.grass); grass.rotation.x = -Math.PI / 2; grass.position.set(bb.cx, -0.02, bb.cz);
     grass.receiveShadow = true; out.add(grass); floorMeshes.push(grass);
     const g0 = info[0], ob = makeBatch();
     for (const r of maskRects(g0.W, g0.Hh, i => !g0.f.outside[i])) addBox(ob, MAT.slab, g0.wx(r.x0), -0.2, g0.wz(r.y0), g0.wx(r.x1 + 1), -0.015, g0.wz(r.y1 + 1));
     flush(ob, out, { cast: false });
     const trees = [[-8, -6, 1.4], [-9, 0.6, 1.2], [8, -5, 1.5], [9, 1.1, 1.3], [-3, 9, 1.2], [6, 9, 1.4], [-10, 0.3, 1.1], [3, -8, 1.3]];
-    const wood = new THREE.Group();
-    trees.forEach(([ex, ez, s], i) => {
-      const x = ex < 0 ? bb.x0 + ex : bb.x1 + ex - 1, z = bb.cz + ez * (bb.z1 - bb.z0) / 10;
+    const wood = new THREE.Group(), spots = model.site ? [] : trees.map(([ex, ez, s]) => [ex < 0 ? bb.x0 + ex : bb.x1 + ex - 1, bb.cz + ez * (bb.z1 - bb.z0) / 10, s]);      // gerçek arsada ağaçları bahçe yerleşimi koyar (yard.js)
+    spots.forEach(([x, z, s], i) => {
       put(wood, (i % 3 === 1 ? 'agac2' : 'agac1') + (light ? '_hafif' : ''), { x, y: -0.02, z, rot: i * 1.7, w: 3.2 * s, h: 4.1 * s, d: 3.2 * s });
     });
     out.add(mergeStatic(wood));
@@ -291,7 +359,7 @@ export function buildHouse(model, { light = false } = {}) {
     return c;
   }
 
-  return { root, levels, slabs, roof, out, lamps, colBoxes, floorMeshes, wallMeshes, floorCandidates, info, bounds: bb, ...spotsAndLabels(info, FH) };
+  return { root, levels, slabs, roof, out, grass, lamps, lampSpots, portals, colBoxes, floorMeshes, wallMeshes, floorCandidates, info, bounds: bb, ...spotsAndLabels(info, FH) };
 }
 
 /** Duvar ve eşya izlerinin bulanıklaştırılmış hâli: zeminde temas gölgesi (R kanalı, 1 = açık). */
@@ -387,6 +455,10 @@ function spotsAndLabels(info) {
     const idx = {}; lvlSpots.forEach(s => { if (cnt[s.n] > 1) s.n += ' ' + (idx[s.n] = (idx[s.n] || 0) + 1); });
     if (lvlSpots.length) spots.push({ sep: li === 0 ? 'ZEMİN KAT' : `${li}. KAT` }, ...lvlSpots);
   }
-  if (entrance) spots.unshift(entrance);
+  if (entrance) {
+    const { p, t } = entrance, d = Math.hypot(t[0] - p[0], t[1] - p[1]);
+    spots.unshift({ n: 'Evin önü', l: 0, y: 0, p, t, back: [(t[0] - p[0]) / d, (t[1] - p[1]) / d, 11] });
+    spots.unshift(entrance);
+  }
   return { spots, labels };
 }

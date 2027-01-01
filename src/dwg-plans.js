@@ -21,7 +21,7 @@ export function cleanText(s) {
     .split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 }
 
-function flatten(db) {
+export function flatten(db) {
   const blocks = new Map(db.tables.BLOCK_RECORD.entries.map(b => [b.name.toUpperCase(), b]));
   const hidden = new Set((db.tables.LAYER?.entries || []).filter(l => l.off || l.frozen).map(l => l.name));
   const paths = [], texts = [];

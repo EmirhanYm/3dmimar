@@ -94,6 +94,12 @@ export function mergeStatic(group) {
   });
   group.clear();
   for (const [mat, geos] of buckets) {
+    // kodla kurulan kutularda köşe rengi (gölge payı) yoktur; malzeme rengi bununla çarptığı için boş kalırsa parça kararır
+    const like = geos.find(g => g.attributes.color)?.attributes.color;
+    if (like) for (const g of geos) if (!g.attributes.color) {
+      const A = like.array.constructor, n = g.attributes.position.count * like.itemSize, one = like.normalized ? { Uint8Array: 255, Uint16Array: 65535 }[A.name] ?? 1 : 1;
+      g.setAttribute('color', new THREE.BufferAttribute(new A(n).fill(one), like.itemSize, like.normalized));
+    }
     const mesh = new THREE.Mesh(mergeGeometries(geos, false), mat);
     mesh.castShadow = !mat.transparent; mesh.receiveShadow = true;
     group.add(mesh); geos.forEach(g => g.dispose());

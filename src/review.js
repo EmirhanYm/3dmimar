@@ -1,9 +1,10 @@
 // Kontrol ekranı: analiz sonucunu plan üstünde renkli gösterir.
 import { RES } from './analyze.js';
+import { EXTERIOR } from './house3d.js';
 
 const ROOM_COL = { ok: [46, 160, 90], mismatch: [235, 150, 30], nolabel: [120, 140, 200], leaked: [220, 60, 60] };
 
-export function drawReview(canvas, f, { maxW = 1200, selected = -1, debugIdx = false } = {}) {
+export function drawReview(canvas, f, { maxW = 1200, selected = -1, walls = null, debugIdx = false } = {}) {
   const scale = Math.min(maxW / f.W, 2.2);           // ekran pikseli / hücre
   const cw = Math.round(f.W * scale), ch = Math.round(f.H * scale);
   const dpr = Math.min(devicePixelRatio || 1, 2);
@@ -24,6 +25,17 @@ export function drawReview(canvas, f, { maxW = 1200, selected = -1, debugIdx = f
   }
   const tmp = document.createElement('canvas'); tmp.width = f.W; tmp.height = f.H; tmp.getContext('2d').putImageData(img, 0, 0);
   g.imageSmoothingEnabled = false; g.drawImage(tmp, 0, 0, cw, ch);
+
+  // seçilen duvar boyası: odanın duvar dibinde kalın bir şerit
+  if (walls || f.rooms.some(r => r.paint)) {
+    const N = 7, rgb = f.rooms.map(r => { const h = r.paint || walls; return h ? [1, 3, 5].map(k => parseInt(h.slice(k, k + 2), 16)) : null; }), band = new ImageData(f.W, f.H), e = band.data;
+    for (let y = 0; y < f.H; y++) for (let x = 0; x < f.W; x++) {
+      const i = y * f.W + x, c = f.roomId[i] >= 0 && !EXTERIOR.test(f.rooms[f.roomId[i]].name) ? rgb[f.roomId[i]] : null; if (!c) continue;
+      let near = false; for (let s = 1; s <= N && !near; s++) near = (x >= s && f.wall[i - s]) || (x + s < f.W && f.wall[i + s]) || (y >= s && f.wall[i - s * f.W]) || (y + s < f.H && f.wall[i + s * f.W]);
+      if (near) { e[i * 4] = c[0]; e[i * 4 + 1] = c[1]; e[i * 4 + 2] = c[2]; e[i * 4 + 3] = 255; }
+    }
+    tmp.getContext('2d').putImageData(band, 0, 0); g.drawImage(tmp, 0, 0, cw, ch);
+  }
 
   // orijinal çizgiler (soluk), tefriş daha soluk
   const P = ([x, z]) => [(x - f.ox) / RES * scale, (z - f.oz) / RES * scale];
