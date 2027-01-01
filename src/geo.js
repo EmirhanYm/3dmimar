@@ -5,11 +5,10 @@
 // Uydu için Esri World Imagery kullanılır. Ticari yayından önce location.arcgis.com'dan anahtar alınıp buraya yazılmalı.
 const ESRI_KEY = '';
 const ESRI = ESRI_KEY ? 'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer' : 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer';
-const key = ESRI_KEY ? '?token=' + ESRI_KEY : '';
+const key = ESRI_KEY ? '?token=' + ESRI_KEY : '', tileKey = '?blankTile=false' + (ESRI_KEY ? '&token=' + ESRI_KEY : '');       // blankTile: görüntü yoksa "Map data not yet available" resmi yerine hata döner
 export const IMAGERY = {
   maxZoom: 19, credit: 'Uydu: Esri, Maxar, Earthstar Geographics',
-  template: `${ESRI}/tile/{z}/{y}/{x}${key}`,
-  url: (z, x, y) => `${ESRI}/tile/${z}/${y}/${x}${key}`,
+  url: (z, x, y) => `${ESRI}/tile/${z}/${y}/${x}${tileKey}`,
   coverage: (z, x, y, w, h) => `${ESRI}/tilemap/${z}/${y}/${x}/${w}/${h}${key}`
 };
 const VECTOR = 'https://tiles.openfreemap.org/planet';       // anahtarsız, ticari kullanıma açık (openfreemap.org)
@@ -80,6 +79,15 @@ export async function findPlace(q) {
 
 // ── uydu görüntüsü: 1 km'lik alanın tamamı ve (varsa) evin yakınında bir kat daha net parça
 const loadTile = src => new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => no(new Error('kare')); i.src = src; });
+/** Tek uydu karesini tuvale çizer. En yakın ölçek her yerde yoktur: eksikse üst ölçekteki karenin ilgili parçası büyütülür. */
+export async function drawImageryTile(canvas, z, x, y) {
+  for (let k = 0; ; k++) {
+    try {
+      const img = await loadTile(IMAGERY.url(z - k, x >> k, y >> k)), s = 256 / 2 ** k, m = 2 ** k - 1;
+      canvas.getContext('2d').drawImage(img, (x & m) * s, (y & m) * s, s, s, 0, 0, canvas.width, canvas.height); return;
+    } catch (e) { if (k === 4 || k === z) throw e; }
+  }
+}
 async function bestZoom(X, Y) {                                // servisin bu bölgede gerçek görüntüsü olan en yakın ölçek
   for (let z = IMAGERY.maxZoom; z > 15; z--) {
     const n = 2 ** z;

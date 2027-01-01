@@ -193,6 +193,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     b.textContent = lk ? '⏸ Durdur (Boşluk)' : '▶ Devam et'; b.classList.toggle('on', !lk);
     $('v-fovp').style.display = mode === 'tour' ? '' : 'none';
   }
+  new ResizeObserver(() => host.style.setProperty('--alt', $('v-bottom')?.offsetHeight + 'px')).observe($('v-bottom'), { box: 'border-box' });      // yürüme çubuğu alttaki panellerin üstünde durur
   const topRow = () => { $('v-rooms').style.top = $('v-top').offsetHeight - 9 + 'px'; };      // oda düğmeleri, dar ekranda alt satıra kayan üst düğmelerin altında kalır
   function setMode(m) {
     mode = m; setPan(false); keys.clear(); if (m === 'tour') arsa = false;
@@ -201,7 +202,7 @@ export function createViewer(host, model, { title = '', subtitle = '' } = {}) {
     $('bTur').classList.toggle('on', m === 'tour');
     $('v-rooms').style.display = m === 'tour' ? 'flex' : 'none';
     $('v-levels').style.display = $('bCati').style.display = m === 'maket' && !arsa ? '' : 'none';
-    $('v-joy').style.display = (m === 'tour' && isTouch) ? 'block' : 'none';
+    $('v-joy').style.display = (m === 'tour' && isTouch) ? 'block' : 'none'; host.classList.toggle('joy', m === 'tour' && isTouch);
     if (m !== 'tour' && document.pointerLockElement === renderer.domElement) document.exitPointerLock();
     setHelp();
     cursor.visible = false;

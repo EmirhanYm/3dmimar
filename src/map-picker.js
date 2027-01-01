@@ -1,5 +1,5 @@
 // Harita ekranı: arsa bulunur, parsel sınırı girilir, evin gerçek ölçüsündeki izi üstüne sürüklenip döndürülür.
-import { IMAGERY, OSM_CREDIT, OSM_MAP, frame, findPlace, toMerc, loadFeatures } from './geo.js';
+import { IMAGERY, OSM_CREDIT, OSM_MAP, frame, findPlace, toMerc, loadFeatures, drawImageryTile } from './geo.js';
 import { parseCoords, orient, toLocal, clearances, signedArea, inPoly, isSimple, segDist, strip, edgeTypes, violations, defaultSetback, fitHouse, layoutYard, yardOf, EDGE, YARD, YARD_CHOICES } from './parcel.js';
 import { maskRegions, simplifyLoop } from './export-geom.js';
 import { RES } from './analyze.js';
@@ -50,9 +50,10 @@ export async function openMap(host, shape, site, onDone) {
   new ResizeObserver(() => { const p = $('m-panel'); if (p) p.style.setProperty('--ust', bar.offsetTop + bar.offsetHeight + 12 + 'px'); }).observe(bar);      // üst çubuk iki satıra kırılınca panel altında kalır
   const map = L.map($('m-map'), { zoomControl: false, maxZoom: 21, doubleClickZoom: false, zoomAnimation: false }).setView(s.lat != null ? [s.lat, s.lon] : [39, 35.2], s.lat != null ? 19 : 6);
   L.control.zoom({ position: 'bottomright' }).addTo(map);
+  const Uydu = L.GridLayer.extend({ createTile({ z, x, y }, done) { const c = document.createElement('canvas'); c.width = c.height = 256; drawImageryTile(c, z, x, y).then(() => done(null, c), e => done(e, c)); return c; } });
   const base = {
     Harita: L.tileLayer(OSM_MAP, { maxZoom: 21, maxNativeZoom: 19, attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap katkıcıları</a>' }).addTo(map),
-    Uydu: L.tileLayer(IMAGERY.template, { maxZoom: 21, maxNativeZoom: IMAGERY.maxZoom, attribution: IMAGERY.credit + ' · ' + OSM_CREDIT })
+    Uydu: new Uydu({ maxZoom: 21, maxNativeZoom: IMAGERY.maxZoom, attribution: IMAGERY.credit + ' · ' + OSM_CREDIT })
   };
   L.control.layers(base, null, { collapsed: false, position: 'bottomleft' }).addTo(map);
   map.attributionControl.setPrefix('');
